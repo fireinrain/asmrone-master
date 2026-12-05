@@ -1,0 +1,117 @@
+asmrone-master 重写任务清单
+=====================================================================
+参考实现：https://github.com/slqy123/ASMRManager （Python）
+约束来源：AGENTS.md（生产 Rust 规范，本项目按 CLI + TUI 适配）
+目标：Rust 重写，不依赖 IDM / aria2，原生下载；CLI + `player` 进入 Ratatui 播放器。
+原则：优雅、美观、好用。
+
+---------------------------------------------------------------------
+全局工程约束（AGENTS.md 适配）
+---------------------------------------------------------------------
+- 分层与依赖方向（单 crate 内的模块）：domain（纯模型/规则，无 I/O）<- storage
+  （SQLite/配置/路径）<- service（API/下载/文件/同步编排）<- cli/player（表现层）。
+- 代码布局：单个二进制 crate `asmrone`，模块为 src/domain、src/storage、
+  src/service、src/player、src/cli；不拆分 workspace 成员 crate。
+- 错误：库层 thiserror；CLI 入口 anyhow + .context()；生产路径禁止 .unwrap()，
+  仅可用 .expect("不变量原因")；不得静默吞掉 Result。
+- 异步：CPU/阻塞 I/O 走 spawn_blocking；不跨 .await 持 std::sync 锁；
+  网络/DB 显式超时；有界通道；SIGINT/SIGTERM 优雅退出（CancellationToken）。
+- 日志：tracing 结构化字段；禁止输出密码/token；不在业务代码 println!。
+- DB：参数化 SQL；事务内不做 HTTP 调用；批量写入而非逐行插入。
+- 注释：只写“为什么”，不写“是什么”；公开 API 加简短 /// 文档。
+- 测试：domain 规则/解析器/状态转换必须有确定性单测；集成测试不依赖真实网络。
+- 验证门禁：cargo check --all-targets → cargo test → cargo clippy --all-targets
+  --all-features -- -D warnings → cargo fmt -- --check。
+- 上下文卫生：不读 Cargo.lock / target/。
+
+---------------------------------------------------------------------
+[里程碑 M0] 项目骨架（可编译）
+---------------------------------------------------------------------
+- [x] 根 Cargo.toml：单 crate bin `asmrone`，依赖版本集中声明
+- [x] 模块目录建立：src/domain、src/storage、src/service、src/player、src/cli
+- [x] 离线依赖校验：cargo check --all-targets --offline 通过
+- [x] tracing 初始化（级别、输出到 stderr，避免污染 TUI）
+
+[里程碑 M1] domain（纯领域层，含单测）
+- [x] RJ/VJ/BJ 编号解析与互转（source2id / id2source_name / is_local / is_remote）
+- [x] 作品/标签/声优/播放列表/收听状态等领域模型（serde 反序列化对齐 API 字段）
+- [x] 恢复记录 RecoverRecord 校验（路径必须留在作品目录内、URL 非空、fileId 正整数）
+- [x] 文件名非法字符替换、音频后缀集合
+- [x] LRC 解析：时间轴、当前行/前后行、进度百分比、空行过滤
+- [x] 文件名过滤规则模型（include/exclude、range、exact、ignore_case、order）
+- [x] 单测覆盖：编号互转、LRC 索引边界、过滤规则优先级
+
+[里程碑 M2] storage（基础设施层）
+- [x] 统一应用根目录 ~/.asmrone-master（可用 ASMRONE_HOME 覆盖）：
+      config.toml 与 data / download / storage / cache / log 子目录
+- [x] config.toml 生成与加载（username/password/proxy/api_channel/路径/tagger/
+      tag_strategy/tag_filter/fetch_cover/限速参数）；首次运行生成后直接可用
+- [x] 代理配置：http / https / socks5；裸 host:port 默认补全为 http；
+      `asmrone config proxy set|clear|show` 就地改写且保留注释
+- [x] SQLite 表结构：asmr、tag、asmrs2tags、voice_actor、asmrs2vas、
+      playlist、playlist_work、recovery_file、history
+- [x] 仓储：作品 upsert（merge）、标签策略过滤、tag_filter 作品过滤
+- [x] 仓储：本地/远程 id 映射、评价读写、播放列表 CRUD、恢复记录读写
+- [x] 参数化 SQL；批量 upsert；事务边界不跨网络调用
+
+[里程碑 M3] service - API
+- [x] HTTP 传输层：并发信号量、RPS 限速、指数退避重试、连接/整体超时
+- [x] 登录认证：POST auth/me → JWT；令牌缓存 cache/auth/*.json；过期自动刷新；
+      guest 游客账号默认
+- [x] API 客户端：GET/POST/PUT 封装、error 字段识别、二进制下载
+- [x] 端点：work、tracks、cover、works(列表)、search(过滤器)、recommend、popular、
+      review(GET/PUT)、playlist(*)、tags、vote(attach/vote)、auth/me
+- [x] 单测：过滤器字符串拼装、分页参数、响应校验（mock 数据，不联网）
+
+[里程碑 M4] service - 原生下载器
+- [x] 音轨树递归展开为文件列表（目录/文件、order 计算）
+- [x] 文件名过滤应用（无可下载音频时报错提示）
+- [x] 流式下载（reqwest stream）：临时文件 + Range 断点续传
+- [x] 并发下载、失败重试与汇总、已存在检测（download/storage，replace 语义）
+- [x] 封面下载 cover.jpg
+- [x] 恢复记录生成与恢复续传
+
+[里程碑 M5] service - 文件管理与同步
+- [x] download_path / storage_path / view_path；get_path / get_location / check_exists
+- [x] store：下载目录 → 存储目录迁移（逐文件，失败可恢复）
+- [x] list（download/storage/view）、which（输出路径）
+- [x] sync：本地评价推送云端、云端变更拉取
+
+[里程碑 M6] player（表现层）
+- [x] rodio 音频引擎：解码播放、暂停/恢复、seek、音量、上下曲、自动连播
+- [x] 曲目扫描：目录音频 + 同名 .lrc / .vtt 歌词；VTT→LRC
+- [x] TUI（Ratatui）：标题、歌词滚动（上下淡出）、进度条、时间、按键提示
+- [x] 封面显示（ratatui-image，自适应 Halfblocks/Kitty/Sixel/iTerm2）
+- [x] 按键：空格暂停、j/k 快进快退、l/h 切歌、q 退出、音量加减
+- [x] 播放位置由 rodio 真实进度驱动，歌词按时间轴高亮
+- [x] 远程未下载作品按需缓存播放：独立工作线程 + 单线程运行时，mpsc 串行化下载
+- [x] 播放器缓冲态/错误态提示、下一曲后台预取、远程字幕随音轨自动配对下载
+- [x] 曲目列表浮层（t/Tab 打开，上下选曲、回车切换，高亮当前播放）
+
+[里程碑 M7] CLI 命令（表现层）
+- [x] `dl`：按 id / 搜索结果 / 推荐 / 热门下载，支持分页与批量
+- [x] `info`：作品详情
+- [x] `query`：本地关键词查询（name/circle/tag）
+- [x] `review`：评分/评论/收听状态
+- [x] `pl`：播放列表管理（本地 + 云端）
+- [x] `vote`：标签投票 / 附加标签
+- [x] `sync`：显式推送/拉取
+- [x] `file`：store/list/which/remove-view
+- [x] `player`：进入 TUI 播放器（支持本地作品、远程 id 直连播放或直接指定目录）
+- [x] `utils`：封面缓存、vtt2lrc 等
+- [x] `config`：show/path、proxy set|clear|show、account、channel、download-dir、
+      storage-dir；就地改写配置且保留注释
+- [x] 统一错误输出（用户友好、不泄露内部路径）
+
+[里程碑 M8] 打磨与验收
+- [x] 下载进度条美观化（indicatif）
+- [x] 播放器主题/布局打磨、空状态与错误态提示
+- [x] 优雅退出：TUI 恢复终端、下载任务取消
+- [x] cargo clippy -D warnings、cargo fmt --check 全通过
+- [ ] README / 使用说明（按需）
+
+---------------------------------------------------------------------
+已知限制 / 待确认
+---------------------------------------------------------------------
+- [ ] xxh128 哈希校验（原项目 verify_hash）本地无 xxhash 依赖，暂缓或自实现
+- [ ] 压缩包导出（原项目 view zip）依赖 zip 库，暂缓
