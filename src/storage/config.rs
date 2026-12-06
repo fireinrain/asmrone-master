@@ -393,8 +393,30 @@ impl Config {
                 path: file.display().to_string(),
                 source,
             })?;
+            Self::restrict_to_owner(&file)?;
         }
         Self::load(&file)
+    }
+
+    /// Tighten a freshly written file so only its owner can read it.
+    ///
+    /// `config.toml` holds the account password in plain text, so the default
+    /// `0644` from `fs::write` would expose it to every user on the machine.
+    /// On Windows the file inherits the directory ACL, so there is nothing to do.
+    fn restrict_to_owner(path: &Path) -> Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(
+                |source| StorageError::Io {
+                    path: path.display().to_string(),
+                    source,
+                },
+            )?;
+        }
+        #[cfg(not(unix))]
+        let _ = path;
+        Ok(())
     }
 
     /// Render the starter configuration with explanatory comments.
@@ -510,13 +532,40 @@ playlist = false
                 "api_max_concurrent_requests must be positive".into(),
             ));
         }
+        if self.api_max_requests_per_second == 0 {
+            return Err(StorageError::Config(
+                "api_max_requests_per_second must be positive".into(),
+            ));
+        }
+        if self.download_concurrency == 0 {
+            return Err(StorageError::Config(
+                "download_concurrency must be positive".into(),
+            ));
+        }
         if self.default_tagger != "tag" && self.default_tagger != "tagw" {
             return Err(StorageError::Config(format!(
                 "default_tagger must be `tag` or `tagw`, got `{}`",
                 self.default_tagger
             )));
         }
+        if crate::storage::db::TagStrategy::parse(&self.tag_strategy).is_none() {
+            return Err(StorageError::Config(format!(
+                "tag_strategy must be one of `common_only`, `accept_all`, `except_rejected`; got `{}`",
+                self.tag_strategy
+            )));
+        }
         Ok(())
+    }
+
+    /// Parsed tag strategy.
+    ///
+    /// [`Config::validate`] rejects unknown strategies when the file is loaded,
+    /// so every `Config` reaching runtime already holds a valid value. Using
+    /// `expect` instead of a fallback keeps a typo from silently downgrading
+    /// the strategy to `common_only`.
+    pub fn tag_strategy(&self) -> crate::storage::db::TagStrategy {
+        crate::storage::db::TagStrategy::parse(&self.tag_strategy)
+            .expect("tag_strategy is validated when the config is loaded")
     }
 
     /// The API base URL, normalized to `https://<host>/api/`.
@@ -770,11 +819,76 @@ max_storage_bytes = 0
         let body = Config::render_template(&paths);
         let parsed: Config = toml::from_str(&body).expect("template parses");
         let expected = Config::template(&paths);
+
         assert_eq!(parsed.username, expected.username);
+        assert_eq!(parsed.password, expected.password);
+        assert_eq!(parsed.proxy, expected.proxy);
+        assert_eq!(parsed.api_channel, expected.api_channel);
+        assert_eq!(
+            parsed.api_max_concurrent_requests,
+            expected.api_max_concurrent_requests
+        );
+        assert_eq!(
+            parsed.api_max_requests_per_second,
+            expected.api_max_requests_per_second
+        );
+        assert_eq!(parsed.download_concurrency, expected.download_concurrency);
         assert_eq!(parsed.download_path, expected.download_path);
         assert_eq!(parsed.storage_path, expected.storage_path);
+        assert_eq!(parsed.view_path, expected.view_path);
+        assert_eq!(parsed.default_tagger, expected.default_tagger);
+        assert_eq!(parsed.tag_strategy, expected.tag_strategy);
+        assert_eq!(parsed.tag_filter, expected.tag_filter);
+        assert_eq!(parsed.fetch_cover, expected.fetch_cover);
+        assert_eq!(parsed.display_cover, expected.display_cover);
+        assert_eq!(parsed.max_storage_bytes, expected.max_storage_bytes);
+        assert_eq!(
+            parsed.filename_filters.len(),
+            expected.filename_filters.len()
+        );
         assert_eq!(parsed.playlist_aliases, expected.playlist_aliases);
-        assert!(parsed.proxy.is_none());
+        assert_eq!(parsed.sync.star, expected.sync.star);
+        assert_eq!(parsed.sync.comment, expected.sync.comment);
+        assert_eq!(parsed.sync.progress, expected.sync.progress);
+        assert_eq!(parsed.sync.playlist, expected.sync.playlist);
+
         assert!(body.contains("socks5://127.0.0.1:1080"));
+    }
+
+    /// A typo in `tag_strategy` must fail loudly at load time rather than
+    /// silently falling back to `common_only` while filtering tags.
+    #[test]
+    fn rejects_bad_tag_strategy() {
+        let mut config = sample();
+        config.tag_strategy = "acceptall".into();
+        assert!(config.validate().is_err());
+
+        config.tag_strategy = "accept_all".into();
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn rejects_zero_concurrency_and_rate_limits() {
+        let mut config = sample();
+
+        config.api_max_requests_per_second = 0;
+        assert!(config.validate().is_err());
+        config.api_max_requests_per_second = 3;
+
+        config.download_concurrency = 0;
+        assert!(config.validate().is_err());
+        config.download_concurrency = 4;
+
+        assert!(config.validate().is_ok());
+    }
+
+    /// The helper used by runtime code must agree with the validated value.
+    #[test]
+    fn tag_strategy_accessor_matches_parsed_value() {
+        let config = sample();
+        assert_eq!(
+            config.tag_strategy(),
+            crate::storage::db::TagStrategy::CommonOnly
+        );
     }
 }

@@ -53,8 +53,7 @@ pub async fn run(ctx: &AppContext, args: InfoArgs) -> Result<()> {
         print_remote(&info);
     }
     if args.save {
-        let strategy = crate::storage::db::TagStrategy::parse(&ctx.config.tag_strategy)
-            .unwrap_or(crate::storage::db::TagStrategy::CommonOnly);
+        let strategy = ctx.config.tag_strategy();
         let filter = ctx.config.tag_filter.iter().cloned().collect();
         let outcome = {
             let mut db = ctx.db.lock().await;

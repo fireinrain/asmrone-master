@@ -78,6 +78,10 @@ impl AppPaths {
     }
 
     /// Create the root and every subdirectory if missing.
+    ///
+    /// Directories are restricted to the owner on Unix: they hold download
+    /// history, the library index and the login cache, none of which should be
+    /// readable by other accounts on the machine.
     pub fn ensure_all(&self) -> Result<()> {
         for dir in [
             self.root.clone(),
@@ -91,9 +95,37 @@ impl AppPaths {
                 path: dir.display().to_string(),
                 source,
             })?;
+            restrict_dir_to_owner(&dir)?;
         }
         Ok(())
     }
+}
+
+/// Give a directory owner-only permissions on Unix.
+///
+/// Only the permission bits are narrowed, never widened, so an explicitly
+/// shared download directory keeps whatever access its owner granted it.
+fn restrict_dir_to_owner(dir: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = std::fs::metadata(dir).map_err(|source| StorageError::Io {
+            path: dir.display().to_string(),
+            source,
+        })?;
+        let mode = meta.permissions().mode();
+        if mode & 0o077 != 0 {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode & 0o700)).map_err(
+                |source| StorageError::Io {
+                    path: dir.display().to_string(),
+                    source,
+                },
+            )?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
 }
 
 #[cfg(test)]

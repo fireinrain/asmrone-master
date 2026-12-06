@@ -61,3 +61,4 @@ ratatui = "0.29"
 ratatui-image = { version = "8", default-features = false, features = ["crossterm"] }
 rodio = "0.21"
 crossterm = "0.28"
+tabled = "0.22"

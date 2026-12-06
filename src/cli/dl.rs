@@ -265,8 +265,7 @@ impl Target {
 /// Refresh metadata and recovery records for each id, downloading nothing.
 async fn update(ctx: &AppContext, ids: Vec<i64>) -> Result<()> {
     let options = DownloadOptions {
-        tag_strategy: TagStrategy::parse(&ctx.config.tag_strategy)
-            .unwrap_or(TagStrategy::CommonOnly),
+        tag_strategy: ctx.config.tag_strategy(),
         tag_filter: ctx.config.tag_filter.iter().cloned().collect(),
         ..DownloadOptions::default()
     };
@@ -306,8 +305,7 @@ fn build_options(ctx: &AppContext, args: &DownloadArgs) -> DownloadOptions {
             .or(Some(ctx.config.download_concurrency as usize))
             .unwrap_or(4)
             .max(1),
-        tag_strategy: TagStrategy::parse(&ctx.config.tag_strategy)
-            .unwrap_or(TagStrategy::CommonOnly),
+        tag_strategy: ctx.config.tag_strategy(),
         tag_filter: ctx.config.tag_filter.iter().cloned().collect(),
         force: args.force,
         max_storage_bytes: ctx.config.max_storage_bytes,
