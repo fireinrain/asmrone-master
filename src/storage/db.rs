@@ -10,8 +10,13 @@ use crate::domain::models::{
 };
 use crate::storage::error::{Result, StorageError};
 
-/// Schema version stored in `PRAGMA user_version`, mirroring the Python client.
-pub const SCHEMA_VERSION: i64 = 1;
+/// Schema version stored in `PRAGMA user_version`.
+///
+/// Version 2 adds `asmr.total_size`, which records how many bytes a work
+/// occupies on disk so the client can enforce a storage budget.
+/// Version 3 adds `recovery_file.size`, so a resumed download can measure the
+/// remaining bytes from local records instead of re-fetching the track listing.
+pub const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS asmr (
@@ -32,7 +37,8 @@ CREATE TABLE IF NOT EXISTS asmr (
     details        TEXT,
     recovery_ready INTEGER NOT NULL DEFAULT 0,
     held           INTEGER NOT NULL DEFAULT 0,
-    stored         INTEGER NOT NULL DEFAULT 0
+    stored         INTEGER NOT NULL DEFAULT 0,
+    total_size     INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS tag (
     id      INTEGER PRIMARY KEY,
@@ -75,6 +81,7 @@ CREATE TABLE IF NOT EXISTS recovery_file (
     url             TEXT NOT NULL,
     should_download INTEGER NOT NULL,
     file_id         INTEGER,
+    size            INTEGER,
     PRIMARY KEY (work_id, path)
 );
 CREATE TABLE IF NOT EXISTS history (
@@ -115,6 +122,23 @@ impl TagStrategy {
     }
 }
 
+/// Decide whether a work passes the tag filter without touching the database.
+///
+/// Mirrors the acceptance rule inside [`Database::upsert_work`]: tags are
+/// filtered by `strategy` first, and a work is skipped when any accepted tag
+/// name appears in `tag_filter`.
+pub fn tag_filter_allows(
+    info: &WorkInfo,
+    strategy: TagStrategy,
+    tag_filter: &BTreeSet<String>,
+) -> bool {
+    !info
+        .tags
+        .iter()
+        .filter(|tag| tag.id != 0 && strategy.accepts(tag))
+        .any(|tag| tag_filter.contains(&tag.name))
+}
+
 /// A tag as stored locally, including localized names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredTag {
@@ -145,6 +169,8 @@ pub struct StoredWork {
     pub held: bool,
     pub stored: bool,
     pub recovery_ready: bool,
+    /// Bytes this work occupies on disk, updated after every download.
+    pub total_size: i64,
     pub tags: Vec<StoredTag>,
     pub vas: Vec<VoiceActor>,
     pub details: Option<serde_json::Value>,
@@ -212,11 +238,37 @@ impl Database {
                 "database schema version {version} is newer than supported ({SCHEMA_VERSION})"
             )));
         }
-        if version == 0 {
-            self.conn.execute_batch(SCHEMA_SQL)?;
-            self.conn
-                .pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        // Every statement in `SCHEMA_SQL` is `CREATE TABLE IF NOT EXISTS`, so
+        // running it unconditionally creates tables a legacy database may lack
+        // while leaving existing ones untouched. The column additions below
+        // then upgrade older tables in place.
+        self.conn.execute_batch(SCHEMA_SQL)?;
+        if version < 2 {
+            // Existing version-1 databases predate `total_size`; add the
+            // column in place so user data survives the upgrade.
+            self.add_column_if_missing("asmr", "total_size", "INTEGER NOT NULL DEFAULT 0")?;
         }
+        if version < 3 {
+            // Older recovery rows carry no size; the column starts out NULL and
+            // is filled the next time the work's track listing is fetched.
+            self.add_column_if_missing("recovery_file", "size", "INTEGER")?;
+        }
+        self.conn
+            .pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        Ok(())
+    }
+
+    /// Add a column only when the table does not already have it.
+    fn add_column_if_missing(&self, table: &str, column: &str, spec: &str) -> Result<()> {
+        let mut stmt = self.conn.prepare(&format!("PRAGMA table_info({table})"))?;
+        let existing: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        if existing.iter().any(|name| name == column) {
+            return Ok(());
+        }
+        self.conn
+            .execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {spec}"))?;
         Ok(())
     }
 
@@ -348,7 +400,7 @@ impl Database {
             .query_row(
                 "SELECT id, remote_id, title, circle_name, nsfw, release_date, price, dl_count,
                         has_subtitle, star, comment, progress, last_review, notes, details,
-                        recovery_ready, held, stored
+                        recovery_ready, held, stored, total_size
                  FROM asmr WHERE id = ?1",
                 params![local_id],
                 map_work_row,
@@ -511,6 +563,25 @@ impl Database {
         Ok(())
     }
 
+    /// Record how many bytes a work occupies on disk.
+    pub fn set_total_size(&mut self, local_id: i64, total_size: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE asmr SET total_size = ?1 WHERE id = ?2",
+            params![total_size.max(0), local_id],
+        )?;
+        Ok(())
+    }
+
+    /// Sum of every recorded work size, used to enforce the storage budget.
+    pub fn total_known_size(&self) -> Result<i64> {
+        let total: i64 =
+            self.conn
+                .query_row("SELECT COALESCE(SUM(total_size), 0) FROM asmr", [], |row| {
+                    row.get(0)
+                })?;
+        Ok(total)
+    }
+
     /// Mark a work as held and optionally append a dated note.
     pub fn set_held(&mut self, local_id: i64, comment: Option<&str>) -> Result<bool> {
         let current: Option<bool> = self
@@ -569,8 +640,8 @@ impl Database {
         )?;
         {
             let mut stmt = tx.prepare(
-                "INSERT INTO recovery_file (work_id, path, url, should_download, file_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT INTO recovery_file (work_id, path, url, should_download, file_id, size)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             )?;
             for record in &records {
                 stmt.execute(params![
@@ -578,7 +649,8 @@ impl Database {
                     record.path,
                     record.url,
                     record.should_download,
-                    record.file_id
+                    record.file_id,
+                    record.size
                 ])?;
             }
         }
@@ -604,7 +676,7 @@ impl Database {
             _ => return Ok(None),
         }
         let mut stmt = self.conn.prepare(
-            "SELECT path, url, should_download, file_id FROM recovery_file
+            "SELECT path, url, should_download, file_id, size FROM recovery_file
              WHERE work_id = ?1 ORDER BY path",
         )?;
         let rows = stmt.query_map(params![local_id], |row| {
@@ -613,6 +685,7 @@ impl Database {
                 url: row.get(1)?,
                 should_download: row.get(2)?,
                 file_id: row.get(3)?,
+                size: row.get(4)?,
             })
         })?;
         let mut records = Vec::new();
@@ -822,6 +895,7 @@ fn map_work_row(row: &Row<'_>) -> rusqlite::Result<StoredWork> {
         recovery_ready: row.get(15)?,
         held: row.get(16)?,
         stored: row.get(17)?,
+        total_size: row.get(18)?,
         tags: Vec::new(),
         vas: Vec::new(),
     })
@@ -993,6 +1067,7 @@ mod tests {
             url: "https://example.com/a".into(),
             should_download: true,
             file_id: Some(9),
+            size: Some(2048),
         }];
         db.save_recovery(outcome.local_id, records.clone())
             .expect("save");
@@ -1023,6 +1098,118 @@ mod tests {
         );
         let found = db.find_work(6).expect("find").expect("some");
         assert_eq!(found.id, outcome.local_id);
+    }
+
+    #[test]
+    fn tracks_total_size_and_sums_it() {
+        let mut db = Database::open_in_memory().expect("open");
+        let first = db
+            .upsert_work(
+                &work("RJ100010", 10),
+                TagStrategy::CommonOnly,
+                &BTreeSet::new(),
+            )
+            .expect("upsert");
+        let second = db
+            .upsert_work(
+                &work("RJ100011", 11),
+                TagStrategy::CommonOnly,
+                &BTreeSet::new(),
+            )
+            .expect("upsert");
+        assert_eq!(db.total_known_size().expect("sum"), 0);
+        db.set_total_size(first.local_id, 1024).expect("size");
+        db.set_total_size(second.local_id, 2048).expect("size");
+        let stored = db.get_work(first.local_id).expect("get").expect("some");
+        assert_eq!(stored.total_size, 1024);
+        assert_eq!(db.total_known_size().expect("sum"), 3072);
+    }
+
+    #[test]
+    fn upgrade_adds_total_size_column() {
+        let conn = Connection::open_in_memory().expect("open");
+        conn.execute_batch(
+            "CREATE TABLE asmr (
+                id INTEGER PRIMARY KEY,
+                remote_id INTEGER UNIQUE,
+                title TEXT NOT NULL DEFAULT '',
+                circle_name TEXT NOT NULL DEFAULT '',
+                nsfw INTEGER NOT NULL DEFAULT 0,
+                release_date TEXT,
+                price INTEGER NOT NULL DEFAULT 0,
+                dl_count INTEGER NOT NULL DEFAULT 0,
+                has_subtitle INTEGER NOT NULL DEFAULT 0,
+                star INTEGER NOT NULL DEFAULT 0,
+                comment TEXT NOT NULL DEFAULT '',
+                progress TEXT,
+                last_review TEXT,
+                notes TEXT NOT NULL DEFAULT '',
+                details TEXT,
+                recovery_ready INTEGER NOT NULL DEFAULT 0,
+                held INTEGER NOT NULL DEFAULT 0,
+                stored INTEGER NOT NULL DEFAULT 0
+            );
+            PRAGMA user_version = 1;",
+        )
+        .expect("legacy schema");
+        let mut db = Database::from_connection(conn).expect("migrate");
+        let version: i64 = db
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .expect("version");
+        assert_eq!(version, SCHEMA_VERSION);
+        db.set_total_size(123_456, 42).expect("column exists");
+    }
+
+    #[test]
+    fn upgrade_adds_recovery_size_column() {
+        let conn = Connection::open_in_memory().expect("open");
+        conn.execute_batch(
+            "CREATE TABLE asmr (
+                id INTEGER PRIMARY KEY,
+                remote_id INTEGER UNIQUE,
+                title TEXT NOT NULL DEFAULT '',
+                circle_name TEXT NOT NULL DEFAULT '',
+                nsfw INTEGER NOT NULL DEFAULT 0,
+                release_date TEXT,
+                price INTEGER NOT NULL DEFAULT 0,
+                dl_count INTEGER NOT NULL DEFAULT 0,
+                has_subtitle INTEGER NOT NULL DEFAULT 0,
+                star INTEGER NOT NULL DEFAULT 0,
+                comment TEXT NOT NULL DEFAULT '',
+                progress TEXT,
+                last_review TEXT,
+                notes TEXT NOT NULL DEFAULT '',
+                details TEXT,
+                recovery_ready INTEGER NOT NULL DEFAULT 0,
+                held INTEGER NOT NULL DEFAULT 0,
+                stored INTEGER NOT NULL DEFAULT 0,
+                total_size INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE recovery_file (
+                work_id INTEGER NOT NULL REFERENCES asmr(id) ON DELETE CASCADE,
+                path TEXT NOT NULL,
+                url TEXT NOT NULL,
+                should_download INTEGER NOT NULL,
+                file_id INTEGER,
+                PRIMARY KEY (work_id, path)
+            );
+            INSERT INTO asmr (id, remote_id, recovery_ready)
+                VALUES (77, 77, 1);
+            INSERT INTO recovery_file (work_id, path, url, should_download, file_id)
+                VALUES (77, 'a.mp3', 'https://example.com/a', 1, 5);
+            PRAGMA user_version = 2;",
+        )
+        .expect("legacy schema");
+        let db = Database::from_connection(conn).expect("migrate");
+        let version: i64 = db
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .expect("version");
+        assert_eq!(version, SCHEMA_VERSION);
+        let records = db.load_recovery(77).expect("load").expect("some");
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].size, None);
     }
 
     #[test]

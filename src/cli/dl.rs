@@ -2,65 +2,212 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
-use clap::Args;
+use clap::{Args, Subcommand};
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 
 use crate::cli::context::AppContext;
 use crate::domain::id::is_local_source_id;
-use crate::service::api::{BrowseParams, Order};
+use crate::service::api::{BrowseParams, Order, build_search_query};
 use crate::service::download::Overwrite;
-use crate::service::sync_download::{DownloadOptions, Downloader};
+use crate::service::sync_download::{DownloadOptions, DownloadReport, Downloader};
 use crate::storage::db::TagStrategy;
+use crate::storage::files::format_bytes;
 
+/// `asmrone dl` — download works from asmr.one.
 #[derive(Debug, Args)]
 pub struct DlArgs {
-    /// Work ids to download; accepts both RJ ids and remote ids.
-    #[arg(value_name = "ID")]
-    pub ids: Vec<i64>,
+    #[command(subcommand)]
+    pub command: DlCommand,
+}
 
-    /// Download the newest page of works instead of explicit ids.
-    #[arg(long, conflicts_with_all = ["ids", "popular"])]
-    pub latest: bool,
-
-    /// Download the current popular works.
-    #[arg(long, conflicts_with = "ids")]
-    pub popular: bool,
-
+#[derive(Debug, Subcommand)]
+pub enum DlCommand {
+    /// Download works by RJ/VJ/BJ id.
+    Get {
+        /// Work ids to download; accepts both RJ ids and remote ids.
+        #[arg(value_name = "ID", required = true)]
+        ids: Vec<i64>,
+        #[command(flatten)]
+        options: DownloadArgs,
+    },
+    /// Search asmr.one and download the matching works.
+    Search {
+        /// Keywords to search for; prefix a word with `!` to exclude it.
+        #[arg(value_name = "KEYWORD", required = true)]
+        keywords: Vec<String>,
+        /// Result page to fetch.
+        #[arg(long, default_value_t = 1)]
+        page: u32,
+        /// How many works to fetch per page.
+        #[arg(long, default_value_t = 20)]
+        page_size: u32,
+        /// Only download the first N matches.
+        #[arg(long, value_name = "N")]
+        limit: Option<usize>,
+        #[command(flatten)]
+        options: DownloadArgs,
+    },
+    /// Download the newest works.
+    Latest {
+        /// Result page to fetch.
+        #[arg(long, default_value_t = 1)]
+        page: u32,
+        /// How many works to fetch per page.
+        #[arg(long, default_value_t = 20)]
+        page_size: u32,
+        /// Only download the first N works.
+        #[arg(long, value_name = "N")]
+        limit: Option<usize>,
+        #[command(flatten)]
+        options: DownloadArgs,
+    },
+    /// Download the currently popular works.
+    Popular {
+        /// Result page to fetch.
+        #[arg(long, default_value_t = 1)]
+        page: u32,
+        /// How many works to fetch per page.
+        #[arg(long, default_value_t = 20)]
+        page_size: u32,
+        /// Only download the first N works.
+        #[arg(long, value_name = "N")]
+        limit: Option<usize>,
+        #[command(flatten)]
+        options: DownloadArgs,
+    },
     /// Download the works recommended for this account.
-    #[arg(long, conflicts_with = "ids")]
-    pub recommend: bool,
+    Rec {
+        /// Result page to fetch.
+        #[arg(long, default_value_t = 1)]
+        page: u32,
+        /// How many works to fetch per page.
+        #[arg(long, default_value_t = 20)]
+        page_size: u32,
+        /// Only download the first N works.
+        #[arg(long, value_name = "N")]
+        limit: Option<usize>,
+        #[command(flatten)]
+        options: DownloadArgs,
+    },
+    /// Refresh metadata and recovery records without downloading files.
+    Update {
+        /// Work ids to refresh.
+        #[arg(value_name = "ID", required = true)]
+        ids: Vec<i64>,
+    },
+}
 
-    /// Download search results for this keyword.
-    #[arg(long, value_name = "QUERY")]
-    pub search: Option<String>,
-
-    /// Page to fetch for `--latest`, `--popular`, or `--search`.
-    #[arg(long, default_value_t = 1)]
-    pub page: u32,
-
-    /// How many works to fetch per page.
-    #[arg(long, default_value_t = 20)]
-    pub page_size: u32,
-
+/// Download policy flags shared by every downloading subcommand.
+#[derive(Debug, Clone, Args, Default)]
+pub struct DownloadArgs {
     /// Replace files that already exist on disk.
     #[arg(long)]
     pub overwrite: bool,
-
     /// Re-download even when the work is already stored.
     #[arg(long)]
     pub force: bool,
-
     /// Also download the cover image.
     #[arg(long)]
     pub cover: bool,
-
     /// Number of parallel file downloads.
     #[arg(long)]
     pub concurrency: Option<usize>,
+    /// Report what would be downloaded and the storage impact, then stop.
+    ///
+    /// No bytes are written to disk. A work whose file sizes are already
+    /// recorded locally is measured without fetching its listing again.
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 pub async fn run(ctx: &AppContext, args: DlArgs) -> Result<()> {
+    match args.command {
+        DlCommand::Get { ids, options } => {
+            let mut targets = Vec::with_capacity(ids.len());
+            for id in ids {
+                targets.push(to_remote(ctx, id).await?);
+            }
+            run_queue(ctx, &options, targets).await
+        }
+        DlCommand::Search {
+            keywords,
+            page,
+            page_size,
+            limit,
+            options,
+        } => {
+            let query = search_query(&keywords);
+            let params = BrowseParams::new(page, page_size, false, Order::CreateDate, false);
+            let results = ctx.api.search(&query, &params).await?;
+            let targets = collect_targets(results, limit);
+            run_queue(ctx, &options, targets).await
+        }
+        DlCommand::Latest {
+            page,
+            page_size,
+            limit,
+            options,
+        } => {
+            let params = BrowseParams::new(page, page_size, false, Order::CreateDate, false);
+            let results = ctx.api.works(&params).await?;
+            run_queue(ctx, &options, collect_targets(results, limit)).await
+        }
+        DlCommand::Popular {
+            page,
+            page_size,
+            limit,
+            options,
+        } => {
+            let params = BrowseParams::new(page, page_size, false, Order::CreateDate, false);
+            let results = ctx.api.popular(page).await?;
+            let _ = params;
+            run_queue(ctx, &options, collect_targets(results, limit)).await
+        }
+        DlCommand::Rec {
+            page,
+            limit,
+            options,
+            ..
+        } => {
+            let results = ctx.api.recommend(page).await?;
+            run_queue(ctx, &options, collect_targets(results, limit)).await
+        }
+        DlCommand::Update { ids } => update(ctx, ids).await,
+    }
+}
+
+/// Refresh metadata and recovery records for each id, downloading nothing.
+async fn update(ctx: &AppContext, ids: Vec<i64>) -> Result<()> {
     let options = DownloadOptions {
+        tag_strategy: TagStrategy::parse(&ctx.config.tag_strategy)
+            .unwrap_or(TagStrategy::CommonOnly),
+        tag_filter: ctx.config.tag_filter.iter().cloned().collect(),
+        ..DownloadOptions::default()
+    };
+    let downloader = Downloader::new(
+        ctx.api.clone(),
+        ctx.files.clone(),
+        ctx.db.clone(),
+        options,
+        ctx.filters.clone(),
+        None,
+    );
+    for id in ids {
+        let remote_id = to_remote(ctx, id).await?;
+        match downloader.refresh(remote_id).await {
+            Ok(files) => println!(
+                "RJ{remote_id}: refreshed metadata and {} recovery record(s)",
+                files.len()
+            ),
+            Err(err) => eprintln!("RJ{remote_id}: {err}"),
+        }
+    }
+    Ok(())
+}
+
+/// Build the download options shared by every queue-driven subcommand.
+fn build_options(ctx: &AppContext, args: &DownloadArgs) -> DownloadOptions {
+    DownloadOptions {
         overwrite: if args.overwrite {
             Overwrite::Replace
         } else {
@@ -76,18 +223,148 @@ pub async fn run(ctx: &AppContext, args: DlArgs) -> Result<()> {
             .unwrap_or(TagStrategy::CommonOnly),
         tag_filter: ctx.config.tag_filter.iter().cloned().collect(),
         force: args.force,
-    };
+        max_storage_bytes: ctx.config.max_storage_bytes,
+    }
+}
+
+/// Preview a download queue without transferring any file bytes.
+///
+/// Only metadata and file listings are fetched, so this is safe to run on a
+/// large queue: it reports per-work sizes, skip reasons and whether the whole
+/// batch fits the configured storage budget.
+async fn run_estimate(ctx: &AppContext, args: &DownloadArgs, targets: Vec<i64>) -> Result<()> {
+    let downloader = Downloader::new(
+        ctx.api.clone(),
+        ctx.files.clone(),
+        ctx.db.clone(),
+        build_options(ctx, args),
+        ctx.filters.clone(),
+        None,
+    );
+
+    let mut total_bytes = 0u64;
+    let mut total_files = 0usize;
+    let mut planned = 0usize;
+    let mut blocked_bytes = 0u64;
+    let mut blocked = 0usize;
+    let mut unknown = false;
+
+    for remote_id in targets {
+        match downloader.estimate(remote_id).await {
+            Ok(estimate) => {
+                let label = estimate
+                    .local_id
+                    .map(|id| format!("RJ{id}"))
+                    .unwrap_or_else(|| format!("#{remote_id}"));
+                if let Some(reason) = &estimate.skip_reason {
+                    // A work rejected purely by the budget still has a known
+                    // size; keep it so the final verdict can show the shortfall
+                    // instead of reporting an empty queue.
+                    if reason.starts_with("storage budget exceeded") && estimate.bytes > 0 {
+                        blocked += 1;
+                        blocked_bytes = blocked_bytes.saturating_add(estimate.bytes);
+                        unknown |= estimate.size_unknown;
+                        println!(
+                            "{label}: would need {} for {} file(s), but {reason}",
+                            format_bytes(estimate.bytes),
+                            estimate.files
+                        );
+                    } else {
+                        println!("{label}: skipped ({reason})");
+                    }
+                    continue;
+                }
+                planned += 1;
+                total_bytes = total_bytes.saturating_add(estimate.bytes);
+                total_files += estimate.files;
+                unknown |= estimate.size_unknown;
+                let suffix = if estimate.size_unknown {
+                    " (some sizes unknown)"
+                } else {
+                    ""
+                };
+                println!(
+                    "{label}: {} file(s), {}{suffix}",
+                    estimate.files,
+                    format_bytes(estimate.bytes)
+                );
+            }
+            Err(err) => eprintln!("work {remote_id}: {err}"),
+        }
+    }
+
+    println!(
+        "\nwould download {total_files} file(s) from {planned} work(s), {} in total{}",
+        format_bytes(total_bytes),
+        if unknown { " (lower bound)" } else { "" }
+    );
+    if blocked > 0 {
+        println!(
+            "{blocked} work(s) blocked by the storage budget, needing {}",
+            format_bytes(blocked_bytes)
+        );
+    }
+
+    let budget = ctx.config.max_storage_bytes;
+    if budget == 0 {
+        println!("storage budget: unlimited");
+    } else if blocked > 0 {
+        println!(
+            "storage budget: {} — the {} work(s) above would need {}",
+            format_bytes(budget),
+            blocked,
+            format_bytes(blocked_bytes)
+        );
+    } else if total_bytes == 0 && unknown {
+        println!(
+            "storage budget: {} available; total size unknown until download starts",
+            format_bytes(budget)
+        );
+    } else {
+        let used = {
+            let db = ctx.db.lock().await;
+            db.total_known_size()?.max(0) as u64
+        };
+        let projected = used.saturating_add(total_bytes);
+        if projected <= budget {
+            println!(
+                "storage budget: {} of {} used, {} free after this batch",
+                format_bytes(projected),
+                format_bytes(budget),
+                format_bytes(budget - projected)
+            );
+        } else {
+            println!(
+                "storage budget: WOULD EXCEED — {} of {} used, this batch needs {}",
+                format_bytes(used),
+                format_bytes(budget),
+                format_bytes(total_bytes)
+            );
+        }
+    }
+    println!("dry run: nothing was downloaded");
+    Ok(())
+}
+
+/// Download a queue of remote ids with live progress, handling Ctrl-C.
+async fn run_queue(ctx: &AppContext, args: &DownloadArgs, targets: Vec<i64>) -> Result<()> {
+    if targets.is_empty() {
+        println!("nothing to download");
+        return Ok(());
+    }
+    if args.dry_run {
+        return run_estimate(ctx, args, targets).await;
+    }
     let progress = Arc::new(ProgressBars::new());
     let downloader = Downloader::new(
         ctx.api.clone(),
         ctx.files.clone(),
         ctx.db.clone(),
-        options,
+        build_options(ctx, args),
         ctx.filters.clone(),
         Some(progress.handle()),
     );
 
-    let targets = resolve_targets(ctx, &args).await?;
     let mut interrupted = false;
     for remote_id in targets {
         let result = tokio::select! {
@@ -109,35 +386,56 @@ pub async fn run(ctx: &AppContext, args: DlArgs) -> Result<()> {
     Ok(())
 }
 
-/// Turn the CLI selection flags into a concrete list of remote ids.
-async fn resolve_targets(ctx: &AppContext, args: &DlArgs) -> Result<Vec<i64>> {
-    if !args.ids.is_empty() {
-        let mut out = Vec::with_capacity(args.ids.len());
-        for id in &args.ids {
-            out.push(to_remote(ctx, *id).await?);
-        }
-        return Ok(out);
-    }
-    let params = BrowseParams::new(args.page, args.page_size, false, Order::CreateDate, false);
-    let page = if let Some(query) = &args.search {
-        ctx.api.search(query, &params).await?
-    } else if args.recommend {
-        ctx.api.recommend(args.page).await?
-    } else if args.popular {
-        ctx.api.popular(args.page).await?
-    } else {
-        ctx.api.works(&params).await?
-    };
+/// Turn a keyword list into the filter expression the search endpoint expects.
+fn search_query(keywords: &[String]) -> String {
+    let text = keywords
+        .iter()
+        .map(|word| {
+            let word = word.trim();
+            if let Some(rest) = word.strip_prefix('!') {
+                format!("-{rest}")
+            } else {
+                word.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    build_search_query(
+        &text,
+        "tag",
+        &[],
+        &[],
+        &[],
+        &[],
+        None,
+        &[],
+        None,
+        &[],
+        None,
+        &[],
+        (None, None),
+        (None, None),
+        (None, None),
+        (None, None),
+    )
+    .unwrap_or(text)
+}
+
+/// Pull the remote ids out of a work page, optionally capped.
+fn collect_targets(page: crate::service::api::WorkPage, limit: Option<usize>) -> Vec<i64> {
     let mut out = Vec::with_capacity(page.works.len());
     for work in &page.works {
         if let Some(id) = work.get("id").and_then(serde_json::Value::as_i64) {
             out.push(id);
         }
     }
-    Ok(out)
+    if let Some(limit) = limit {
+        out.truncate(limit);
+    }
+    out
 }
 
-/// Accept either a local RJ id or a remote id.
+/// Accept either a local RJ id or a remote id and return the remote id.
 async fn to_remote(ctx: &AppContext, id: i64) -> Result<i64> {
     if is_local_source_id(id) {
         return Ok(id);
@@ -146,7 +444,7 @@ async fn to_remote(ctx: &AppContext, id: i64) -> Result<i64> {
     Ok(db.local_id_for_remote(id)?.unwrap_or(id))
 }
 
-fn report_line(report: &crate::service::sync_download::DownloadReport) {
+fn report_line(report: &DownloadReport) {
     let label = report
         .local_id
         .map(|id| format!("RJ{id}"))
@@ -198,24 +496,24 @@ impl ProgressBars {
                     .unwrap_or_else(|| path.display().to_string());
                 let mut guard = reporter.bars.lock().expect("progress map");
                 let bar = guard.entry(name.clone()).or_insert_with(|| {
-                let template = match total {
-                    Some(_) => {
-                        "{spinner:.cyan} {msg:<28} [{bar:24}] {percent:>3}% {bytes}/{total_bytes}"
-                    }
-                    None => "{spinner:.cyan} {msg:<28} [{bar:24}] {bytes}",
-                };
-                let bar = reporter
-                    .multi
-                    .add(ProgressBar::new(total.unwrap_or(0)))
-                    .with_style(
-                        ProgressStyle::with_template(template)
-                            .expect("progress template")
-                            .progress_chars("=> "),
-                    )
-                    .with_message(name.clone());
-                bar.enable_steady_tick(std::time::Duration::from_millis(120));
-                bar
-            });
+                    let template = match total {
+                        Some(_) => {
+                            "{spinner:.cyan} {msg:<28} [{bar:24}] {percent:>3}% {bytes}/{total_bytes}"
+                        }
+                        None => "{spinner:.cyan} {msg:<28} [{bar:24}] {bytes}",
+                    };
+                    let bar = reporter
+                        .multi
+                        .add(ProgressBar::new(total.unwrap_or(0)))
+                        .with_style(
+                            ProgressStyle::with_template(template)
+                                .expect("progress template")
+                                .progress_chars("=> "),
+                        )
+                        .with_message(name.clone());
+                    bar.enable_steady_tick(std::time::Duration::from_millis(120));
+                    bar
+                });
                 if let Some(total) = total {
                     bar.set_length(total);
                 }

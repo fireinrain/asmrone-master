@@ -4,7 +4,8 @@ use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
 
 use crate::cli::context::AppContext;
-use crate::storage::config::{Config, ProxyUrl};
+use crate::storage::config::{Config, ProxyUrl, parse_size_limit};
+use crate::storage::files::format_bytes;
 
 #[derive(Debug, Args)]
 pub struct ConfigArgs {
@@ -50,6 +51,12 @@ pub enum ConfigCommand {
         #[arg(value_name = "PATH")]
         path: String,
     },
+    /// Set or clear the library storage budget.
+    Budget {
+        /// Limit such as `10MB`, `1.5GB`, `2TB`, or `unlimited` to disable.
+        #[arg(value_name = "SIZE")]
+        size: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -93,7 +100,37 @@ pub async fn run(ctx: &AppContext, args: ConfigArgs) -> Result<()> {
             println!("updated library directory");
             Ok(())
         }
+        ConfigCommand::Budget { size } => budget(&file, size.as_deref()),
     }
+}
+
+fn budget(file: &Path, size: Option<&str>) -> Result<()> {
+    let Some(size) = size else {
+        let config = Config::load(file)?;
+        let limit = config.max_storage_bytes;
+        if limit == 0 {
+            println!("storage budget: unlimited");
+        } else {
+            println!("storage budget: {} ({limit} bytes)", format_bytes(limit));
+        }
+        return Ok(());
+    };
+    let bytes = parse_size_limit(size).map_err(anyhow::Error::msg)?;
+    let value = if size.chars().any(|c| c.is_alphabetic()) || bytes > i64::MAX as u64 {
+        toml_edit::value(size.trim())
+    } else {
+        toml_edit::value(bytes as i64)
+    };
+    update(file, "max_storage_bytes", value)?;
+    if bytes == 0 {
+        println!("storage budget cleared; downloads are unlimited");
+    } else {
+        println!(
+            "storage budget set to {} ({bytes} bytes)",
+            format_bytes(bytes)
+        );
+    }
+    Ok(())
 }
 
 fn show(file: &Path) -> Result<()> {

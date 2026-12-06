@@ -20,6 +20,17 @@ pub struct LoginCache {
     pub username: String,
 }
 
+/// A read-only view of the current login state, safe to print.
+///
+/// The token itself is deliberately excluded so callers cannot accidentally
+/// log credentials.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionInfo {
+    pub username: String,
+    pub logged_in: bool,
+    pub expires_at: Option<i64>,
+}
+
 /// JWT login state, persisted per (base_url, username) pair.
 ///
 /// Mirrors the Python `LoginAuth`: tokens are cached on disk, reused until
@@ -58,6 +69,24 @@ impl Auth {
 
     pub fn recommender_uuid(&self) -> &str {
         &self.recommender_uuid
+    }
+
+    /// Describe the current login state without exposing the token.
+    pub fn session_info(&self) -> SessionInfo {
+        SessionInfo {
+            username: self.username.clone(),
+            logged_in: self.token.is_some(),
+            expires_at: self.token.as_deref().and_then(jwt_expiry),
+        }
+    }
+
+    /// Drop the in-memory token and delete the on-disk cache.
+    ///
+    /// Returns whether a cache file was actually removed.
+    pub fn logout(&mut self) -> bool {
+        self.token = None;
+        self.recommender_uuid.clear();
+        std::fs::remove_file(&self.cache_path).is_ok()
     }
 
     /// Load a still-valid cache; returns `None` when absent, corrupt, or stale.

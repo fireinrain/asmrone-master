@@ -344,6 +344,7 @@ mod tests {
             recovery_ready: false,
             held: false,
             stored: false,
+            total_size: 0,
             tags: Vec::new(),
             vas: Vec::new(),
             details: None,

@@ -14,6 +14,8 @@ pub struct TrackFile {
     pub file_id: Option<i64>,
     /// `1` downloads, `0` never, `>= 2` only as a fallback.
     pub order: u32,
+    /// Server-reported size in bytes, when the endpoint provided one.
+    pub size: Option<i64>,
 }
 
 impl TrackFile {
@@ -78,11 +80,13 @@ fn walk(
             .and_then(|value| value.as_str())
             .and_then(|hash| hash.rsplit('/').next())
             .and_then(|id| id.parse::<i64>().ok());
+        let size = track.get("size").and_then(serde_json::Value::as_i64);
         out.push(TrackFile {
             relative: path,
             url: url.to_string(),
             file_id,
             order,
+            size,
         });
     }
 }
@@ -135,6 +139,7 @@ pub fn recovery_records(files: &[TrackFile]) -> Vec<RecoverRecord> {
             url: file.url.clone(),
             should_download: file.order >= 1,
             file_id: file.file_id,
+            size: file.size,
         })
         .collect()
 }

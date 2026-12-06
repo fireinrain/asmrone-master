@@ -89,18 +89,23 @@ asmrone-master 重写任务清单
 - [x] 曲目列表浮层（t/Tab 打开，上下选曲、回车切换，高亮当前播放）
 
 [里程碑 M7] CLI 命令（表现层）
-- [x] `dl`：按 id / 搜索结果 / 推荐 / 热门下载，支持分页与批量
+- [x] `dl`：get / search / latest / popular / rec / update 子命令组，支持分页与批量
 - [x] `info`：作品详情
-- [x] `query`：本地关键词查询（name/circle/tag）
+- [x] `library`：统一本地作品管理命令组，合并原 file/query/which/hold/view：
+      list / which / store / check / verify / diff / recover / stats / prune /
+      hold / view（含 xxh3-128 文件哈希与服务端校验）
+- [x] `open`：在文件管理器中打开已存储作品目录（可选 download 副本）
 - [x] `review`：评分/评论/收听状态
 - [x] `pl`：播放列表管理（本地 + 云端）
 - [x] `vote`：标签投票 / 附加标签
 - [x] `sync`：显式推送/拉取
-- [x] `file`：store/list/which/remove-view
 - [x] `player`：进入 TUI 播放器（支持本地作品、远程 id 直连播放或直接指定目录）
 - [x] `utils`：封面缓存、vtt2lrc 等
 - [x] `config`：show/path、proxy set|clear|show、account、channel、download-dir、
       storage-dir；就地改写配置且保留注释
+- [x] `auth`：status / login / logout，会话状态不泄露 token
+- [x] `doctor`：环境、配置、数据库、代理可达性、连通性诊断（--offline 可跳过网络）
+- [x] `completion`：生成 bash/zsh/fish/powershell 补全脚本，无需配置即可运行
 - [x] 统一错误输出（用户友好、不泄露内部路径）
 
 [里程碑 M8] 打磨与验收
@@ -110,8 +115,31 @@ asmrone-master 重写任务清单
 - [x] cargo clippy -D warnings、cargo fmt --check 全通过
 - [ ] README / 使用说明（按需）
 
+[里程碑 M9] 真实环境端到端验证（socks5://127.0.0.1:7890）
+- [x] doctor 全项通过；代理可达性探测与连通性检查
+- [x] auth status / login / logout 生命周期
+- [x] info RJ01685011、dl get（19 文件）、dl search（88 文件全量下载）
+- [x] dl update（仅刷新元数据与恢复记录）、utils cover
+- [x] library：list / which / store / check / verify（xxh3-128 全匹配）/
+      diff / recover（断点续传仅补缺失 1 文件）/ stats / prune（--apply）/
+      hold / view
+- [x] open：在文件管理器打开作品目录
+- [x] review 全字段写入并 push 云端、sync pull/push/whoami
+- [x] pl：create / add / remove / list（本地 + 云端）
+- [x] vote list；vote cast/attach 正确报 guest 无投票权限
+- [x] utils vtt2lrc 真实转换
+- [x] completion 生成 bash/zsh/fish/powershell/elvish
+- [x] 存储预算：doctor 超限告警 + 下载前预估拦截（需把 max_storage_bytes
+      放在顶层，不能落在 [sync] 等表内）
+- [x] live_api 13 个端点集成测试全通过
+- [x] 修复：transport 非 2xx 时透出服务端 `error` 字段，便于诊断
+- [x] 修复：vote 对 `guestCanNotVote` 给出可操作提示
+- [x] 修复：player 在非 TTY 环境给出清晰提示而非底层报错
+
 ---------------------------------------------------------------------
 已知限制 / 待确认
 ---------------------------------------------------------------------
-- [ ] xxh128 哈希校验（原项目 verify_hash）本地无 xxhash 依赖，暂缓或自实现
+- [x] xxh128 哈希校验（`library verify` 用 xxh3-128 流式计算并调用服务端校验）
 - [ ] 压缩包导出（原项目 view zip）依赖 zip 库，暂缓
+- [x] guest 账号受服务端限制，无法投票/挂标签（`vote.guestCanNotVote`）；
+      需要真实账号才能使用 `vote cast` / `vote attach`

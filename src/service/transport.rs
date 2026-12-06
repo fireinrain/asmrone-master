@@ -121,11 +121,27 @@ impl Transport {
             .await
             .map_err(|err| ServiceError::Network(err.to_string()))?;
         if !status.is_success() {
-            return Err(ServiceError::Api(format!(
-                "{} {route} failed with HTTP {}",
-                method.as_str(),
-                status.as_u16()
-            )));
+            let detail = serde_json::from_str::<Value>(&text)
+                .ok()
+                .and_then(|value| {
+                    value
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .filter(|detail| !detail.is_empty());
+            return Err(ServiceError::Api(match detail {
+                Some(detail) => format!(
+                    "{} {route} failed with HTTP {}: {detail}",
+                    method.as_str(),
+                    status.as_u16()
+                ),
+                None => format!(
+                    "{} {route} failed with HTTP {}",
+                    method.as_str(),
+                    status.as_u16()
+                ),
+            }));
         }
         let value: Value = serde_json::from_str(&text).map_err(|_| {
             ServiceError::Api(format!("{} {route} returned invalid JSON", method.as_str()))

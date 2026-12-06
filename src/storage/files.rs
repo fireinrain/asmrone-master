@@ -328,6 +328,56 @@ impl FileManager {
         files.sort();
         Ok(files)
     }
+
+    /// Sum the byte size of every regular file under `dir`, recursively.
+    ///
+    /// Missing directories report `0` so a not-yet-downloaded work never
+    /// errors while its size is being recorded.
+    pub fn directory_size(&self, dir: &Path) -> Result<u64> {
+        let mut total = 0u64;
+        let mut pending = vec![dir.to_path_buf()];
+        while let Some(current) = pending.pop() {
+            let entries = match std::fs::read_dir(&current) {
+                Ok(entries) => entries,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => {
+                    return Err(StorageError::Io {
+                        path: current.display().to_string(),
+                        source: err,
+                    });
+                }
+            };
+            for entry in entries {
+                let entry = entry.map_err(|err| StorageError::Io {
+                    path: current.display().to_string(),
+                    source: err,
+                })?;
+                let path = entry.path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else if let Ok(meta) = entry.metadata() {
+                    total = total.saturating_add(meta.len());
+                }
+            }
+        }
+        Ok(total)
+    }
+}
+
+/// Format a byte count as a short human-readable string (`1.5 GiB`).
+pub fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut value = bytes as f64;
+    let mut unit = 0usize;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
 }
 
 #[cfg(unix)]
@@ -514,5 +564,34 @@ mod tests {
         assert_eq!(files.len(), 3);
         assert!(files.iter().all(|f| !f.ends_with("cover.jpg")));
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn directory_size_sums_files_recursively() {
+        let root = temp_root("size");
+        let fm = manager(&root);
+        let dir = root.join("work");
+        std::fs::create_dir_all(dir.join("disc2")).expect("mkdir");
+        std::fs::write(dir.join("a.mp3"), vec![0u8; 10]).expect("write");
+        std::fs::write(dir.join("disc2/b.mp3"), vec![0u8; 25]).expect("write");
+        assert_eq!(fm.directory_size(&dir).expect("size"), 35);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn directory_size_of_missing_dir_is_zero() {
+        let root = temp_root("size-missing");
+        let fm = manager(&root);
+        assert_eq!(fm.directory_size(&root.join("absent")).expect("size"), 0);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn formats_bytes_for_humans() {
+        assert_eq!(format_bytes(0), "0 B");
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(1024), "1.0 KiB");
+        assert_eq!(format_bytes(1024 * 1024 * 3 / 2), "1.5 MiB");
+        assert_eq!(format_bytes(1024 * 1024 * 1024), "1.0 GiB");
     }
 }

@@ -12,7 +12,7 @@ use crate::service::download::{FileDownloader, Outcome, Overwrite, ProgressFn};
 use crate::service::error::{Result, ServiceError};
 use crate::service::tracks::{TrackFile, flatten_tracks, recovery_records, select_downloadable};
 use crate::storage::db::{Database, TagStrategy};
-use crate::storage::files::FileManager;
+use crate::storage::files::{FileManager, format_bytes};
 
 /// User-selected download policy, derived from CLI flags and config.
 #[derive(Debug, Clone)]
@@ -24,6 +24,8 @@ pub struct DownloadOptions {
     pub tag_filter: BTreeSet<String>,
     /// Bypass the "already on disk" short circuit.
     pub force: bool,
+    /// Maximum total library size in bytes; `0` disables the check.
+    pub max_storage_bytes: u64,
 }
 
 impl Default for DownloadOptions {
@@ -35,6 +37,7 @@ impl Default for DownloadOptions {
             tag_strategy: TagStrategy::CommonOnly,
             tag_filter: BTreeSet::new(),
             force: false,
+            max_storage_bytes: 0,
         }
     }
 }
@@ -48,6 +51,29 @@ pub struct DownloadReport {
     pub skipped: usize,
     pub failed: Vec<String>,
     pub skipped_reason: Option<String>,
+}
+
+/// A single work's projected download, produced without writing any bytes.
+#[derive(Debug, Clone, Default)]
+pub struct WorkEstimate {
+    pub remote_id: i64,
+    pub local_id: Option<i64>,
+    /// Number of files that would be downloaded.
+    pub files: usize,
+    /// Sum of server-reported file sizes, in bytes.
+    pub bytes: u64,
+    /// Whether any selected file lacked a reported size, making `bytes` a
+    /// lower bound rather than an exact figure.
+    pub size_unknown: bool,
+    /// Why this work would be skipped, when it would not be downloaded.
+    pub skip_reason: Option<String>,
+}
+
+impl WorkEstimate {
+    /// Whether this work contributes to the projected library growth.
+    pub fn is_download(&self) -> bool {
+        self.skip_reason.is_none() && self.files > 0
+    }
 }
 
 impl DownloadReport {
@@ -83,6 +109,154 @@ impl Downloader {
             filters,
             progress,
         }
+    }
+
+    /// Estimate a single work's download without writing anything to disk.
+    ///
+    /// Applies the same tag filter, "already present" check and storage-budget
+    /// math used by [`Downloader::download`], but performs no transfer. The
+    /// result lets a caller preview a whole queue (sizes, skips, budget verdict)
+    /// before committing to any download.
+    ///
+    /// A work whose recovery records already carry sizes is measured straight
+    /// from those local rows, so resuming costs no track-listing request. Only
+    /// a fresh work — or one with legacy size-less records — needs the listing.
+    pub async fn estimate(&self, remote_id: i64) -> Result<WorkEstimate> {
+        let mut estimate = WorkEstimate {
+            remote_id,
+            ..WorkEstimate::default()
+        };
+
+        let info = self.api.work(remote_id).await?;
+        let local_id = source_to_id(&info.source_id)
+            .ok_or_else(|| ServiceError::Api(format!("invalid source id `{}`", info.source_id)))?;
+        estimate.local_id = Some(local_id);
+
+        let should_download = crate::storage::db::tag_filter_allows(
+            &info,
+            self.options.tag_strategy,
+            &self.options.tag_filter,
+        );
+        if !should_download {
+            estimate.skip_reason = Some("blocked by tag filter".into());
+            return Ok(estimate);
+        }
+
+        let location = if self.options.force {
+            None
+        } else {
+            self.files
+                .locate(local_id, crate::storage::files::Location::Download)?
+        };
+        if let Some(exists) = location
+            && exists != crate::storage::files::Location::Download
+        {
+            estimate.skip_reason = Some(format!("already present in {}", exists.as_str()));
+            return Ok(estimate);
+        }
+
+        if location.is_some() {
+            let Some(missing) = self.missing_files(local_id).await? else {
+                // Directory exists but the file list is unknown; fall through
+                // to the track listing so the estimate is not silently zero.
+                return self.estimate_from_tracks(estimate, remote_id, None).await;
+            };
+            if missing.is_empty() {
+                estimate.skip_reason = Some("already complete on disk".into());
+                return Ok(estimate);
+            }
+            if missing.iter().all(|file| file.size.is_some()) {
+                // Sizes were persisted by an earlier download, so this costs
+                // no network request at all.
+                return self.finish_estimate(estimate, missing).await;
+            }
+            // Legacy records lack sizes; read the listing without persisting,
+            // keeping a dry run free of side effects.
+            let paths: std::collections::HashSet<String> = missing
+                .iter()
+                .map(|file| file.relative.to_string_lossy().replace('\\', "/"))
+                .collect();
+            return self
+                .estimate_from_tracks(estimate, remote_id, Some(paths))
+                .await;
+        }
+
+        self.estimate_from_tracks(estimate, remote_id, None).await
+    }
+
+    /// Measure a work from its track listing, optionally restricted to paths.
+    async fn estimate_from_tracks(
+        &self,
+        estimate: WorkEstimate,
+        remote_id: i64,
+        only: Option<std::collections::HashSet<String>>,
+    ) -> Result<WorkEstimate> {
+        let raw_tracks = self.api.tracks(remote_id).await?;
+        let tracks = flatten_tracks(&raw_tracks, &self.filters);
+        let selected = select_downloadable(&tracks)?;
+        let files: Vec<TrackFile> = selected
+            .into_iter()
+            .filter(|file| file.order >= 1)
+            .filter(|file| match &only {
+                Some(paths) => paths.contains(&file.relative.to_string_lossy().replace('\\', "/")),
+                None => true,
+            })
+            .collect();
+        self.finish_estimate(estimate, files).await
+    }
+
+    /// Fill in sizes and the budget verdict for a set of files to download.
+    async fn finish_estimate(
+        &self,
+        mut estimate: WorkEstimate,
+        files: Vec<TrackFile>,
+    ) -> Result<WorkEstimate> {
+        estimate.files = files.len();
+        estimate.bytes = files
+            .iter()
+            .filter_map(|file| file.size)
+            .map(|size| size.max(0) as u64)
+            .fold(0u64, u64::saturating_add);
+        estimate.size_unknown = files.iter().any(|file| file.size.is_none());
+
+        let local_id = estimate.local_id.unwrap_or_default();
+        if let Some(reason) = self.budget_exceeded(local_id, estimate.bytes).await? {
+            estimate.skip_reason = Some(reason);
+        }
+        Ok(estimate)
+    }
+
+    /// List the files still missing from a partially downloaded work.
+    ///
+    /// Returns `None` when no recovery records exist, which means the work's
+    /// file list is unknown and cannot be resumed (as opposed to `Some(vec![])`
+    /// meaning every recorded file is already present).
+    async fn missing_files(&self, local_id: i64) -> Result<Option<Vec<TrackFile>>> {
+        let records = {
+            let db = self.db.lock().await;
+            db.load_recovery(local_id)?
+        };
+        let Some(records) = records else {
+            return Ok(None);
+        };
+        let work_dir = self
+            .files
+            .work_path(local_id, crate::storage::files::Location::Download)?;
+        let mut missing = Vec::new();
+        for record in records.iter().filter(|record| record.should_download) {
+            let target = work_dir.join(&record.path);
+            let partial = crate::service::download::partial_path(&target);
+            if !target.is_file() || partial.exists() {
+                missing.push(TrackFile {
+                    relative: PathBuf::from(&record.path),
+                    url: record.url.clone(),
+                    file_id: record.file_id,
+                    order: 1,
+                    size: record.size,
+                });
+            }
+        }
+        Ok(Some(missing))
     }
 
     /// Download a single work into the configured download directory.
@@ -128,6 +302,17 @@ impl Downloader {
         let tracks = flatten_tracks(&raw_tracks, &self.filters);
         let selected = select_downloadable(&tracks)?;
 
+        let required = selected
+            .iter()
+            .filter(|file| file.order >= 1)
+            .filter_map(|file| file.size)
+            .map(|size| size.max(0) as u64)
+            .fold(0u64, u64::saturating_add);
+        if let Some(reason) = self.budget_exceeded(local_id, required).await? {
+            report.skipped_reason = Some(reason);
+            return Ok(report);
+        }
+
         {
             let mut db = self.db.lock().await;
             db.save_recovery(local_id, recovery_records(&selected))?;
@@ -148,7 +333,87 @@ impl Downloader {
         {
             report.failed.push(format!("cover.jpg: {err}"));
         }
+        self.record_size(local_id, &work_dir).await?;
         Ok(report)
+    }
+
+    /// Reject a download that would push the library past its budget.
+    ///
+    /// The check compares the recorded library total (plus this work's
+    /// server-reported size) against `max_storage_bytes`. A work already
+    /// counted in the library is excluded so re-downloading does not double
+    /// count. `0` disables the check entirely.
+    async fn budget_exceeded(&self, local_id: i64, required: u64) -> Result<Option<String>> {
+        if self.options.max_storage_bytes == 0 || required == 0 {
+            return Ok(None);
+        }
+        let (used, existing) = {
+            let db = self.db.lock().await;
+            let used = db.total_known_size()?.max(0) as u64;
+            let existing = db
+                .get_work(local_id)?
+                .map(|work| work.total_size.max(0) as u64)
+                .unwrap_or(0);
+            (used, existing)
+        };
+        let projected = used.saturating_sub(existing).saturating_add(required);
+        if projected <= self.options.max_storage_bytes {
+            return Ok(None);
+        }
+        Ok(Some(format!(
+            "storage budget exceeded: needs {} more, budget is {} (used {})",
+            format_bytes(required),
+            format_bytes(self.options.max_storage_bytes),
+            format_bytes(used)
+        )))
+    }
+
+    /// Recompute and persist the work directory's size after a download.
+    async fn record_size(&self, local_id: i64, work_dir: &std::path::Path) -> Result<()> {
+        let size = self.files.directory_size(work_dir)?;
+        let mut db = self.db.lock().await;
+        db.set_total_size(local_id, size as i64)?;
+        Ok(())
+    }
+
+    /// Backfill file sizes for recovery records that were saved before sizes
+    /// were persisted.
+    ///
+    /// Fetches the track listing once, writes the sizes into both the passed
+    /// files and the database, so later estimates can run without any request.
+    async fn fill_recovery_sizes(
+        &self,
+        remote_id: i64,
+        local_id: i64,
+        files: &mut [TrackFile],
+    ) -> Result<()> {
+        let raw_tracks = self.api.tracks(remote_id).await?;
+        let tracks = flatten_tracks(&raw_tracks, &self.filters);
+        let mut sizes = std::collections::HashMap::new();
+        for file in &tracks {
+            let key = file.relative.to_string_lossy().replace('\\', "/");
+            sizes.insert(key, file.size);
+        }
+        for file in files.iter_mut() {
+            if file.size.is_none() {
+                let key = file.relative.to_string_lossy().replace('\\', "/");
+                file.size = sizes.get(&key).copied().flatten();
+            }
+        }
+        let records = {
+            let db = self.db.lock().await;
+            db.load_recovery(local_id)?
+        };
+        if let Some(mut records) = records {
+            for record in records.iter_mut() {
+                if record.size.is_none() {
+                    record.size = sizes.get(&record.path).copied().flatten();
+                }
+            }
+            let mut db = self.db.lock().await;
+            db.save_recovery(local_id, records)?;
+        }
+        Ok(())
     }
 
     /// Resume a partially downloaded work, returning `None` when it is complete.
@@ -161,31 +426,31 @@ impl Downloader {
         remote_id: i64,
         local_id: i64,
     ) -> Result<Option<DownloadReport>> {
-        let records = {
-            let db = self.db.lock().await;
-            db.load_recovery(local_id)?
-        };
-        let Some(records) = records else {
-            return Ok(None);
-        };
         let work_dir = self
             .files
             .work_path(local_id, crate::storage::files::Location::Download)?;
-        let mut missing = Vec::new();
-        for record in records.iter().filter(|record| record.should_download) {
-            let target = work_dir.join(&record.path);
-            let partial = crate::service::download::partial_path(&target);
-            if !target.is_file() || partial.exists() {
-                missing.push(TrackFile {
-                    relative: PathBuf::from(&record.path),
-                    url: record.url.clone(),
-                    file_id: record.file_id,
-                    order: 1,
-                });
-            }
-        }
+        let Some(mut missing) = self.missing_files(local_id).await? else {
+            return Ok(None);
+        };
         if missing.is_empty() {
             return Ok(None);
+        }
+        if missing.iter().any(|file| file.size.is_none()) {
+            self.fill_recovery_sizes(remote_id, local_id, &mut missing)
+                .await?;
+        }
+        let required = missing
+            .iter()
+            .filter_map(|file| file.size)
+            .map(|size| size.max(0) as u64)
+            .fold(0u64, u64::saturating_add);
+        if let Some(reason) = self.budget_exceeded(local_id, required).await? {
+            return Ok(Some(DownloadReport {
+                remote_id,
+                local_id: Some(local_id),
+                skipped_reason: Some(reason),
+                ..DownloadReport::default()
+            }));
         }
         let mut report = DownloadReport {
             remote_id,
@@ -193,6 +458,7 @@ impl Downloader {
             ..DownloadReport::default()
         };
         self.download_files(&missing, &work_dir, &mut report).await;
+        self.record_size(local_id, &work_dir).await?;
         Ok(Some(report))
     }
 

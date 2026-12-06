@@ -236,6 +236,12 @@ pub struct Config {
     pub fetch_cover: bool,
     #[serde(default)]
     pub display_cover: bool,
+    /// Maximum total bytes the library may occupy. `0` means unlimited.
+    ///
+    /// Accepts a bare byte count (`1073741824`) or a human-readable size
+    /// (`"10MB"`, `"1.5GB"`, `"2TB"`, `"unlimited"`).
+    #[serde(default, deserialize_with = "de_size_limit")]
+    pub max_storage_bytes: u64,
     #[serde(default)]
     pub filename_filters: Vec<FilenameFilterConfig>,
     #[serde(default)]
@@ -280,6 +286,79 @@ where
             .map_err(serde::de::Error::custom),
         _ => Ok(None),
     }
+}
+
+/// Deserialize `max_storage_bytes` from either an integer or a size string.
+///
+/// TOML keeps `max_storage_bytes = 1073741824` an integer while
+/// `max_storage_bytes = "10GB"` arrives as a string; both are accepted.
+fn de_size_limit<'de, D>(deserializer: D) -> std::result::Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Raw {
+        Bytes(u64),
+        Text(String),
+    }
+    match Raw::deserialize(deserializer)? {
+        Raw::Bytes(bytes) => Ok(bytes),
+        Raw::Text(text) => parse_size_limit(&text).map_err(serde::de::Error::custom),
+    }
+}
+
+/// Parse a human-readable storage limit into bytes.
+///
+/// Accepts a bare byte count (`"1073741824"`), a size with a unit
+/// (`"10MB"`, `"1.5GB"`, `"2TB"`, `"512 KiB"`), or `"unlimited"` / `""` /
+/// `"0"` to disable the limit. `MB`/`GB`/`TB` are binary (powers of 1024),
+/// matching how sizes are displayed elsewhere; `KiB`/`MiB`/`GiB`/`TiB` are
+/// accepted as aliases for the same values.
+pub fn parse_size_limit(raw: &str) -> std::result::Result<u64, String> {
+    let text = raw.trim();
+    if text.is_empty() {
+        return Ok(0);
+    }
+    let lower = text.to_ascii_lowercase();
+    if matches!(lower.as_str(), "0" | "none" | "unlimited" | "off") {
+        return Ok(0);
+    }
+
+    let split = text
+        .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '_'))
+        .unwrap_or(text.len());
+    let (number, unit) = text.split_at(split);
+    let number = number.trim().replace('_', "");
+    if number.is_empty() {
+        return Err(format!("size `{raw}` is missing a number"));
+    }
+    let value: f64 = number
+        .parse()
+        .map_err(|_| format!("size `{raw}` has an invalid number `{number}`"))?;
+    if !value.is_finite() || value < 0.0 {
+        return Err(format!("size `{raw}` must be a non-negative number"));
+    }
+
+    let unit = unit.trim().to_ascii_lowercase();
+    let factor = match unit.as_str() {
+        "" | "b" | "byte" | "bytes" => 1u64,
+        "k" | "kb" | "kib" => 1024,
+        "m" | "mb" | "mib" => 1024 * 1024,
+        "g" | "gb" | "gib" => 1024 * 1024 * 1024,
+        "t" | "tb" | "tib" => 1024u64.pow(4),
+        "p" | "pb" | "pib" => 1024u64.pow(5),
+        other => {
+            return Err(format!(
+                "size `{raw}` has an unknown unit `{other}`; use B, KB, MB, GB, TB, or PB"
+            ));
+        }
+    };
+    let bytes = value * factor as f64;
+    if bytes > u64::MAX as f64 {
+        return Err(format!("size `{raw}` is too large"));
+    }
+    Ok(bytes as u64)
 }
 
 /// Quote a path for a TOML basic string.
@@ -343,6 +422,16 @@ tag_filter = []
 fetch_cover = false
 display_cover = false
 
+# Storage budget for the library, in bytes. 0 disables the limit.
+# Downloads that would exceed this budget are refused with a clear warning.
+# Accepts a plain byte count or a human-readable size:
+#   max_storage_bytes = 0            # unlimited
+#   max_storage_bytes = "10MB"
+#   max_storage_bytes = "1.5GB"
+#   max_storage_bytes = "2TB"
+#   max_storage_bytes = 1073741824   # same as 1GB
+max_storage_bytes = 0
+
 [playlist_aliases]
 liked = "__SYS_PLAYLIST_LIKED"
 marked = "__SYS_PLAYLIST_MARKED"
@@ -394,6 +483,7 @@ playlist = false
             tag_filter: Vec::new(),
             fetch_cover: false,
             display_cover: false,
+            max_storage_bytes: 0,
             filename_filters: Vec::new(),
             playlist_aliases: aliases,
             sync: SyncConfig::default(),
@@ -496,6 +586,7 @@ mod tests {
             tag_filter: vec!["noisy".into()],
             fetch_cover: false,
             display_cover: false,
+            max_storage_bytes: 0,
             filename_filters: vec![FilenameFilterConfig {
                 regex: r".*\.wav$".into(),
                 kind: FilterKindConfig::Exclude,
@@ -545,6 +636,56 @@ mod tests {
         let mut config = sample();
         config.default_tagger = "bad".into();
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn parses_human_readable_size_limits() {
+        assert_eq!(parse_size_limit("0").expect("zero"), 0);
+        assert_eq!(parse_size_limit("unlimited").expect("unlimited"), 0);
+        assert_eq!(parse_size_limit("").expect("empty"), 0);
+        assert_eq!(parse_size_limit("1024").expect("bytes"), 1024);
+        assert_eq!(parse_size_limit("10MB").expect("mb"), 10 * 1024 * 1024);
+        assert_eq!(
+            parse_size_limit("1.5GB").expect("gb"),
+            3 * 1024 * 1024 * 1024 / 2
+        );
+        assert_eq!(parse_size_limit("2TB").expect("tb"), 2 * 1024u64.pow(4));
+        assert_eq!(parse_size_limit("512 KiB").expect("kib"), 512 * 1024);
+        assert_eq!(parse_size_limit("1_000").expect("underscores"), 1000);
+    }
+
+    #[test]
+    fn rejects_malformed_size_limits() {
+        assert!(parse_size_limit("ten").is_err());
+        assert!(parse_size_limit("10XB").is_err());
+        assert!(parse_size_limit("-5MB").is_err());
+    }
+
+    #[test]
+    fn config_accepts_size_limits_as_text_or_bytes() {
+        let parsed: Config = toml::from_str(
+            r#"
+username = "guest"
+password = "guest"
+download_path = "/tmp/d"
+storage_path = "/tmp/s"
+max_storage_bytes = "10MB"
+"#,
+        )
+        .expect("string limit parses");
+        assert_eq!(parsed.max_storage_bytes, 10 * 1024 * 1024);
+
+        let parsed: Config = toml::from_str(
+            r#"
+username = "guest"
+password = "guest"
+download_path = "/tmp/d"
+storage_path = "/tmp/s"
+max_storage_bytes = 0
+"#,
+        )
+        .expect("integer limit parses");
+        assert_eq!(parsed.max_storage_bytes, 0);
     }
 
     #[test]

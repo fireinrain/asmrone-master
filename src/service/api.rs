@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 use crate::domain::models::{PlaylistItem, WorkInfo};
-use crate::service::auth::Auth;
+use crate::service::auth::{Auth, SessionInfo};
 use crate::service::error::{Result, ServiceError};
 use crate::service::transport::Transport;
 
@@ -39,6 +39,23 @@ impl Order {
             Order::Nsfw => "nsfw",
             Order::Random => "random",
         }
+    }
+
+    /// Parse a sort key as printed by [`Order::as_str`].
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "create_date" => Order::CreateDate,
+            "rating" => Order::Rating,
+            "release" => Order::Release,
+            "dl_count" => Order::DlCount,
+            "price" => Order::Price,
+            "rate_average_2dp" => Order::RateAverage,
+            "review_count" => Order::ReviewCount,
+            "id" => Order::Id,
+            "nsfw" => Order::Nsfw,
+            "random" => Order::Random,
+            _ => return None,
+        })
     }
 }
 
@@ -247,6 +264,19 @@ impl ApiClient {
     async fn token(&self) -> Result<Option<String>> {
         let auth = self.auth.lock().await;
         Ok(auth.token().map(str::to_string))
+    }
+
+    /// Ensure a token exists, then describe the current session.
+    pub async fn session(&self) -> Result<SessionInfo> {
+        self.authenticate().await?;
+        let auth = self.auth.lock().await;
+        Ok(auth.session_info())
+    }
+
+    /// Clear the cached token so the next request performs a fresh login.
+    pub async fn logout(&self) -> bool {
+        let mut auth = self.auth.lock().await;
+        auth.logout()
     }
 
     /// Raw GET used by the sync layer, which validates its own payloads.
@@ -586,6 +616,25 @@ impl ApiClient {
         )
         .await?;
         Ok(())
+    }
+
+    /// Ask the server whether a local file's xxh128 digest matches its record.
+    pub async fn verify_file_hash(&self, file_id: i64, hash: &str) -> Result<bool> {
+        let response = self
+            .post(
+                "media/verify-workfile-hash",
+                json!({
+                    "fileId": file_id,
+                    "hash": hash.to_lowercase(),
+                    "UA": crate::service::auth::USER_AGENT,
+                    "processorName": "Native",
+                }),
+            )
+            .await?;
+        Ok(response
+            .get("result")
+            .and_then(Value::as_bool)
+            .unwrap_or(false))
     }
 }
 

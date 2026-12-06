@@ -152,6 +152,9 @@ pub struct RecoverRecord {
     pub should_download: bool,
     #[serde(default, rename = "fileId")]
     pub file_id: Option<i64>,
+    /// Size in bytes as reported by the track listing, when known.
+    #[serde(default)]
+    pub size: Option<i64>,
 }
 
 /// Normalize and validate a batch of recovery records.
@@ -218,6 +221,7 @@ mod tests {
             url: "https://example.com/file".into(),
             should_download: true,
             file_id: Some(1),
+            size: Some(1024),
         }
     }
 

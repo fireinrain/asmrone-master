@@ -1,3 +1,4 @@
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -32,6 +33,12 @@ pub struct PlayerArgs {
 }
 
 pub async fn run(ctx: &AppContext, args: PlayerArgs) -> Result<()> {
+    if !std::io::stdout().is_terminal() {
+        anyhow::bail!(
+            "the player needs an interactive terminal; run it directly instead of piping output"
+        );
+    }
+
     let (tracks, cover, work_title) = match resolve_source(ctx, &args).await? {
         Source::Local { root, work_title } => {
             let tracks = scan_tracks(&root)?;
@@ -224,6 +231,7 @@ mod tests {
             url: url.to_string(),
             file_id: None,
             order: 1,
+            size: None,
         }
     }
 

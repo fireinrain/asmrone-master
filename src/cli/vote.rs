@@ -78,7 +78,10 @@ async fn list(ctx: &AppContext, filter: Option<&str>) -> Result<()> {
 
 async fn cast(ctx: &AppContext, id: i64, tag_id: i64, down: bool) -> Result<()> {
     let remote = crate::cli::dl::remote_id_for(ctx, id).await?;
-    ctx.api.vote_tag(tag_id, remote, !down).await?;
+    ctx.api
+        .vote_tag(tag_id, remote, !down)
+        .await
+        .map_err(guest_hint)?;
     println!(
         "RJ{}: tag {tag_id} voted {}",
         crate::domain::id::source_to_id(&format!("RJ{id}")).unwrap_or(id),
@@ -95,7 +98,31 @@ async fn attach(ctx: &AppContext, id: i64, tag_ids: Vec<i64>) -> Result<()> {
     ctx.api
         .attach_tags(&tag_ids, remote)
         .await
-        .with_context(|| format!("cannot attach tags to work {remote}"))?;
+        .with_context(|| format!("cannot attach tags to work {remote}"))
+        .map_err(guest_hint)?;
     println!("work {remote}: attached {} tag(s)", tag_ids.len());
     Ok(())
+}
+
+/// Turn the server's guest-permission rejection into an actionable hint.
+///
+/// Accepts any error type so it works on both raw `ServiceError` results and
+/// `anyhow` results that already carry context; the whole cause chain is
+/// inspected because the server message may sit below a context wrapper.
+fn guest_hint<E>(err: E) -> anyhow::Error
+where
+    E: Into<anyhow::Error>,
+{
+    let err = err.into();
+    let mentions_guest =
+        std::iter::successors(Some(err.as_ref() as &dyn std::error::Error), |e| e.source())
+            .any(|cause| cause.to_string().contains("guestCanNotVote"));
+    if mentions_guest {
+        anyhow::anyhow!(
+            "asmr.one does not allow the guest account to vote or attach tags; \
+             sign in with a real account via `asmrone config account <user> <password>`"
+        )
+    } else {
+        err
+    }
 }
