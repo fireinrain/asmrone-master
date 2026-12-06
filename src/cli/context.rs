@@ -74,7 +74,7 @@ impl AppContext {
         let db = self.db.lock().await;
         let name = crate::cli::label(id);
         db.local_id_for_remote(id)?.with_context(|| {
-            format!("work {name} is not stored locally; run `asmrone dl {name}` first")
+            format!("work {name} is not stored locally; run `asmrone-master dl {name}` first")
         })
     }
 

@@ -12,7 +12,7 @@ use crate::service::download::{FileDownloader, Overwrite};
 use crate::storage::db::StoredWork;
 use crate::storage::files::{Location, format_bytes};
 
-/// `asmrone library` — everything about works already on disk.
+/// `asmrone-master library` — everything about works already on disk.
 #[derive(Debug, Args)]
 pub struct LibraryArgs {
     #[command(subcommand)]
@@ -344,7 +344,7 @@ async fn check(ctx: &AppContext, ids: Vec<i64>) -> Result<()> {
         };
         let Some(work) = work else {
             let name = label(local_id);
-            println!("{name}: not in the database; run `asmrone dl get {name}`");
+            println!("{name}: not in the database; run `asmrone-master dl get {name}`");
             continue;
         };
         let name = label(local_id);
@@ -372,7 +372,7 @@ async fn check(ctx: &AppContext, ids: Vec<i64>) -> Result<()> {
             .map(|id| label(*id))
             .collect::<Vec<_>>()
             .join(" ");
-        println!("download these with: asmrone dl get {list}");
+        println!("download these with: asmrone-master dl get {list}");
     }
     Ok(())
 }
@@ -410,7 +410,7 @@ async fn verify(ctx: &AppContext, ids: Vec<i64>, offline: bool, all: bool) -> Re
             .collect::<Vec<_>>()
             .join(" ");
         println!("verification failed for: {list}");
-        println!("re-download them with: asmrone dl get --force {list}");
+        println!("re-download them with: asmrone-master dl get --force {list}");
     }
     Ok(())
 }
@@ -423,7 +423,7 @@ async fn verify_one(ctx: &AppContext, local_id: i64, offline: bool) -> Result<bo
         db.load_recovery(local_id)?
     };
     let Some(records) = records else {
-        println!("{name}: no recovery records; run `asmrone dl update {name}`");
+        println!("{name}: no recovery records; run `asmrone-master dl update {name}`");
         return Ok(false);
     };
     let Some(location) = ctx.files.locate(local_id, Location::Storage)? else {
@@ -498,7 +498,9 @@ async fn diff(ctx: &AppContext, id: i64) -> Result<()> {
         let db = ctx.db.lock().await;
         db.load_recovery(local_id)?
     }
-    .with_context(|| format!("no recovery records for {name}; run `asmrone dl update {name}`"))?;
+    .with_context(|| {
+        format!("no recovery records for {name}; run `asmrone-master dl update {name}`")
+    })?;
 
     let local: BTreeSet<PathBuf> = match ctx.files.locate(local_id, Location::Download)? {
         Some(location) => {
@@ -559,7 +561,9 @@ async fn recover(
         let db = ctx.db.lock().await;
         db.load_recovery(local_id)?
     }
-    .with_context(|| format!("no recovery records for {name}; run `asmrone dl update {name}`"))?;
+    .with_context(|| {
+        format!("no recovery records for {name}; run `asmrone-master dl update {name}`")
+    })?;
     let work_dir = ctx.files.work_path(local_id, Location::Download)?;
     let pattern = regex
         .map(regex::Regex::new)

@@ -191,7 +191,7 @@ impl PlayerApp {
         let Some(cache) = &self.cache else {
             self.buffering = false;
             self.error = Some(format!(
-                "`{}` is not downloaded; run `asmrone dl` first",
+                "`{}` is not downloaded; run `asmrone-master dl` first",
                 track.title
             ));
             return;

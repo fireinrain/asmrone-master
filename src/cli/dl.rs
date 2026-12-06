@@ -12,7 +12,7 @@ use crate::service::download::Overwrite;
 use crate::service::sync_download::{DownloadOptions, DownloadReport, Downloader};
 use crate::storage::files::format_bytes;
 
-/// `asmrone dl` — download works from asmr.one.
+/// `asmrone-master dl` — download works from asmr.one.
 #[derive(Debug, Args)]
 pub struct DlArgs {
     #[command(subcommand)]

@@ -98,7 +98,7 @@ pub fn label(id: i64) -> String {
 /// introspect the same definition the binary actually parses.
 #[derive(Debug, Parser)]
 #[command(
-    name = "asmrone",
+    name = "asmrone-master",
     version,
     about = "A terminal client for asmr.one",
     long_about = "Browse, download, and play ASMR works from asmr.one in your terminal."
@@ -149,7 +149,7 @@ pub enum Command {
     Completion(CompletionArgs),
 }
 
-/// Arguments for `asmrone completion`.
+/// Arguments for `asmrone-master completion`.
 #[derive(Debug, clap::Args)]
 pub struct CompletionArgs {
     /// Shell to generate a completion script for.
@@ -248,8 +248,9 @@ mod tests {
         use std::io::Write as _;
 
         let mut cmd = Cli::command();
+        let name = cmd.get_name().to_string();
         let mut buffer = Vec::new();
-        clap_complete::generate(shell, &mut cmd, "asmrone", &mut buffer);
+        clap_complete::generate(shell, &mut cmd, name, &mut buffer);
         buffer.flush().expect("completion script flushes");
         String::from_utf8(buffer).expect("completion script is utf-8")
     }

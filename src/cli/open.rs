@@ -6,7 +6,7 @@ use clap::Args;
 use crate::cli::context::AppContext;
 use crate::storage::files::Location;
 
-/// `asmrone open` — open a stored work's directory in the file manager.
+/// `asmrone-master open` — open a stored work's directory in the file manager.
 #[derive(Debug, Args)]
 pub struct OpenArgs {
     /// Work id to open; accepts RJ/VJ/BJ codes and remote ids.

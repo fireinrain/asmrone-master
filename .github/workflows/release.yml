@@ -11,7 +11,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  BIN_NAME: asmrone
+  BIN_NAME: asmrone-master
 
 jobs:
   build:
@@ -95,6 +95,8 @@ jobs:
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/')
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -103,6 +105,7 @@ jobs:
         run: |
           mkdir -p dist
           find artifacts -type f \( -name "*.tar.gz" -o -name "*.zip" \) -exec mv {} dist/ \;
+          cp install.sh install.ps1 dist/
           ls -l dist
 
       - uses: softprops/action-gh-release@v2

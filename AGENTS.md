@@ -72,7 +72,7 @@
 
 ## 10. Project Map & Stack (Customize Per Repo)
 
-- **Layout** (single binary crate `asmrone`):
+- **Layout** (single binary crate `asmrone-master`):
   - `src/domain` — Pure models, error types, and business rules (no I/O)
   - `src/storage` — SQLite repositories (rusqlite), config, filesystem paths
   - `src/service` — HTTP API client, downloader, file management, cloud sync

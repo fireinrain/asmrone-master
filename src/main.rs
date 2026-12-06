@@ -20,7 +20,7 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<()> {
     let Some(command) = cli.command else {
-        println!("asmrone: run `asmrone --help` to see available commands");
+        println!("asmrone-master: run `asmrone-master --help` to see available commands");
         return Ok(());
     };
 

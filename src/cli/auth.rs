@@ -3,7 +3,7 @@ use clap::{Args, Subcommand};
 
 use crate::cli::context::AppContext;
 
-/// `asmrone auth` — inspect or refresh the asmr.one login session.
+/// `asmrone-master auth` — inspect or refresh the asmr.one login session.
 #[derive(Debug, Args)]
 pub struct AuthArgs {
     #[command(subcommand)]

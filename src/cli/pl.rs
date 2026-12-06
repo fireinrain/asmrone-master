@@ -289,7 +289,7 @@ async fn add_local(ctx: &AppContext, playlist_id: i64, works: Vec<i64>) -> Resul
             .join(" ");
         anyhow::bail!(
             "these works are not in the local library: {list}\n\
-             run `asmrone dl get {list}` or `asmrone info {list}` first"
+             run `asmrone-master dl get {list}` or `asmrone-master info {list}` first"
         );
     }
     let added = {

@@ -52,7 +52,7 @@ pub async fn run(ctx: &AppContext, args: SyncArgs) -> Result<()> {
 /// Which review fields the `[sync]` block enables.
 ///
 /// An empty selection means "nothing configured"; falling back to every field
-/// keeps `asmrone sync pull` useful out of the box instead of silently doing
+/// keeps `asmrone-master sync pull` useful out of the box instead of silently doing
 /// nothing, while an explicit `--all` always wins.
 fn sync_fields(ctx: &AppContext, all: bool) -> Vec<ReviewField> {
     if all {

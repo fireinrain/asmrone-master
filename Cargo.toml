@@ -1,6 +1,6 @@
 [package]
 name = "asmrone-master"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 description = "A Rust CLI/TUI client for asmr.one"
@@ -11,7 +11,7 @@ categories = ["command-line-utilities"]
 exclude = ["/.github", "/AGENTS.md", "/checklist.txt", "/.idea"]
 
 [[bin]]
-name = "asmrone"
+name = "asmrone-master"
 path = "src/main.rs"
 
 [dependencies]

@@ -19,16 +19,18 @@
 
 - [特性](#特性)
 - [安装与构建](#安装与构建)
+  - [一键安装脚本](#一键安装脚本linux--macos--windows)
+  - [从源码构建](#从源码构建)
   - [Shell 补全](#shell-补全)
 - [快速开始](#快速开始)
 - [目录结构](#目录结构)
 - [配置](#配置)
 - [命令参考](#命令参考)
   - [全局选项](#全局选项)
-  - [browse](#asmrone-browse--只读发现)
-  - [dl](#asmrone-dl--下载)
-  - [library](#asmrone-library--本地作品管理)
-  - [player](#asmrone-player--播放器)
+  - [browse](#asmrone-master-browse--只读发现)
+  - [dl](#asmrone-master-dl--下载)
+  - [library](#asmrone-master-library--本地作品管理)
+  - [player](#asmrone-master-player--播放器)
   - [其他命令](#其他命令)
 - [存储预算与预估](#存储预算与预估)
 - [播放器](#播放器)
@@ -63,20 +65,64 @@
 - Rust **1.85+**（项目使用 `edition = "2024"`）
 - 播放器需要能渲染 Unicode 的终端；封面渲染额外需要 Sixel / Kitty / iTerm2 之一（不支持时自动降级为 Halfblocks）
 
+### 一键安装脚本（Linux / macOS / Windows）
+
+不想装 Rust 工具链时，用发布页上的预编译二进制即可。脚本会自动识别 CPU 架构（x86_64 / arm64）与操作系统，下载对应的 Release 包并放到 `PATH` 里。
+
+**Linux / macOS：**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/fireinrain/asmrone-master/master/install.sh | sh
+```
+
+**Windows（PowerShell）：**
+
+```powershell
+irm https://raw.githubusercontent.com/fireinrain/asmrone-master/master/install.ps1 | iex
+```
+
+脚本支持环境变量 / 参数覆盖版本与安装目录：
+
+| 平台 | 版本 | 安装目录 |
+|---|---|---|
+| Linux / macOS | `ASMRONE_VERSION=0.3.0` | `ASMRONE_INSTALL_DIR=/usr/local/bin` |
+| Windows | `-Version 0.3.0` | `-InstallDir C:\Tools\bin` |
+
+安装位置的选择策略：
+
+- Linux / macOS：`/usr/local/bin` 可写时用它，否则退到 `~/.local/bin`（无权限时自动加 `sudo`）
+- Windows：默认 `%LOCALAPPDATA%\Programs\asmrone-master`，并写入用户级 `Path`
+
+```bash
+# 指定版本与目录
+ASMRONE_VERSION=0.3.0 ASMRONE_INSTALL_DIR="$HOME/bin" sh install.sh
+
+# Windows
+.\install.ps1 -Version 0.3.0 -InstallDir C:\Tools\bin
+```
+
+> Alpine 等 musl 发行版无法运行 glibc 预编译二进制，请改用 `cargo install asmrone-master`。
+
 ### 从源码构建
 
 ```bash
-git clone <repo-url> asmrone-master
+git clone https://github.com/fireinrain/asmrone-master.git
 cd asmrone-master
 
 cargo build --release
-./target/release/asmrone --help
+./target/release/asmrone-master --help
 ```
 
 安装到 `PATH`：
 
 ```bash
 cargo install --path .
+```
+
+也可以直接从 crates.io 安装（包名 `asmrone-master`，安装后命令同为 `asmrone-master`）：
+
+```bash
+cargo install asmrone-master
 ```
 
 `rusqlite` 使用 `bundled` 特性，SQLite 随二进制静态编译，无需系统库。
@@ -87,16 +133,16 @@ cargo install --path .
 
 ```bash
 # zsh
-asmrone completion zsh > "${fpath[1]}/_asmrone"
+asmrone-master completion zsh > "${fpath[1]}/_asmrone-master"
 
 # bash
-asmrone completion bash > /etc/bash_completion.d/asmrone
+asmrone-master completion bash > /etc/bash_completion.d/asmrone-master
 
 # fish
-asmrone completion fish > ~/.config/fish/completions/asmrone.fish
+asmrone-master completion fish > ~/.config/fish/completions/asmrone-master.fish
 
 # PowerShell
-asmrone completion powershell | Out-String | Invoke-Expression
+asmrone-master completion powershell | Out-String | Invoke-Expression
 ```
 
 补全脚本包含全部子命令、选项，以及枚举型参数的候选值。bash 与 zsh 可直接 Tab 出完整取值：
@@ -127,28 +173,28 @@ fish 还有一条更隐蔽的限制：它只处理两层子命令路径，**三�
 
 ```bash
 # 1. 首次运行会自动生成配置与目录
-asmrone doctor
+asmrone-master doctor
 
 # 2. 登录（默认是 guest 游客账号，部分写操作受限）
-asmrone auth status
+asmrone-master auth status
 
 # 3. 先只读浏览，判断值不值得下载
-asmrone browse search 耳かき --min-rate 4.0 --limit 10
+asmrone-master browse search 耳かき --min-rate 4.0 --limit 10
 
 # 4. 查看作品详情
-asmrone info RJ01685011
+asmrone-master info RJ01685011
 
 # 5. 预览下载体积（不下载任何字节）
-asmrone dl get RJ01685011 --dry-run
+asmrone-master dl get RJ01685011 --dry-run
 
 # 6. 真正下载
-asmrone dl get RJ01685011 --cover
+asmrone-master dl get RJ01685011 --cover
 
 # 7. 确认入库（download/ → storage/）
-asmrone library store RJ01685011
+asmrone-master library store RJ01685011
 
 # 8. 播放
-asmrone player RJ01685011
+asmrone-master player RJ01685011
 ```
 
 > **提示**：`RJ`、`VJ`、`BJ` 编号和远程数字 id 都可以作为参数，程序会自动互转；带前导零的写法（如 `RJ001685011`）同样可用。
@@ -185,10 +231,10 @@ asmrone player RJ01685011
 
 ```
 远程服务器
-    │  asmrone dl get RJ123456
+    │  asmrone-master dl get RJ123456
     ▼
 download/RJ123456/        ← 下载落盘，中断会留 .part
-    │  asmrone library store RJ123456
+    │  asmrone-master library store RJ123456
     ▼
 storage/RJ123456/         ← 逐文件搬移完成，download 原件被删除
 ```
@@ -205,7 +251,7 @@ storage/RJ123456/         ← 逐文件搬移完成，download 原件被删除
 
 ## 配置
 
-配置文件是 `~/.asmrone-master/config.toml`，首次运行自动生成并附带注释。可以直接编辑，也可以用 `asmrone config` 子命令就地修改（**保留原有注释和格式**）。
+配置文件是 `~/.asmrone-master/config.toml`，首次运行自动生成并附带注释。可以直接编辑，也可以用 `asmrone-master config` 子命令就地修改（**保留原有注释和格式**）。
 
 ### 完整配置项
 
@@ -278,22 +324,22 @@ disable_order = 1
 ### 常用配置命令
 
 ```bash
-asmrone config show                    # 打印配置内容
-asmrone config path                    # 打印路径布局
-asmrone config account USER PASS       # 设置账号
-asmrone config channel api.asmr.one    # 设置 API 主机
-asmrone config proxy set socks5://127.0.0.1:1080
-asmrone config proxy clear
-asmrone config proxy show
-asmrone config download-dir /data/dl
-asmrone config storage-dir /data/lib
-asmrone config budget 10GB             # 设置预算
-asmrone config budget                  # 查询当前预算
-asmrone config view-dir /mnt/media/asmr # 设置软链接目录
-asmrone config view-dir                # 查询；传空字符串可关闭
-asmrone config tagger tagw             # tag 或 tagw
-asmrone config tags --show             # 查看标签策略与过滤
-asmrone config tags --strategy accept_all --filter noisy,quiet
+asmrone-master config show                    # 打印配置内容
+asmrone-master config path                    # 打印路径布局
+asmrone-master config account USER PASS       # 设置账号
+asmrone-master config channel api.asmr.one    # 设置 API 主机
+asmrone-master config proxy set socks5://127.0.0.1:1080
+asmrone-master config proxy clear
+asmrone-master config proxy show
+asmrone-master config download-dir /data/dl
+asmrone-master config storage-dir /data/lib
+asmrone-master config budget 10GB             # 设置预算
+asmrone-master config budget                  # 查询当前预算
+asmrone-master config view-dir /mnt/media/asmr # 设置软链接目录
+asmrone-master config view-dir                # 查询；传空字符串可关闭
+asmrone-master config tagger tagw             # tag 或 tagw
+asmrone-master config tags --show             # 查看标签策略与过滤
+asmrone-master config tags --strategy accept_all --filter noisy,quiet
 ```
 
 > 修改后的配置会在下一条命令启动时生效；`config` 系列命令通过 `toml_edit` 就地改写，注释与排版都会保留。
@@ -313,14 +359,14 @@ asmrone config tags --strategy accept_all --filter noisy,quiet
 默认输出保持固定宽度、无边框的紧凑风格，便于 `grep`、`awk` 等管道处理。加上 `--pretty` 后切换为 `psql` 风格的表格：按终端实际宽度分配列宽，短列（编号、评分、日期、下载量）保持完整，只有真正超长的 `title`、`tags`、`circle` 才会被截断。截断按**显示宽度**计算，CJK 全角字符不会被切坏，也不会产生乱码替换符。
 
 ```bash
-asmrone browse search 护士 --limit 20 --pretty
-asmrone --pretty library list --size
-asmrone vote show RJ01685011 --pretty
+asmrone-master browse search 护士 --limit 20 --pretty
+asmrone-master --pretty library list --size
+asmrone-master vote show RJ01685011 --pretty
 ```
 
 生效范围：`browse`（`latest`/`popular`/`rec`/`search`）、`library list`、`vote list`/`vote show`、`pl list`/`pl works`。输出被管道接管、拿不到终端宽度时回退到 120 列。
 
-### `asmrone browse` — 只读发现
+### `asmrone-master browse` — 只读发现
 
 浏览、筛选、判断，不会下载任何文件，也不会写入数据库。
 
@@ -355,15 +401,15 @@ asmrone vote show RJ01685011 --pretty
 | `--min-duration <TIME>` / `--max-duration <TIME>` | 时长区间，支持 `10` 或 `10:00` |
 
 ```bash
-asmrone browse search 耳かき --tag 添い寝 --min-rate 4.5 --limit 20
-asmrone browse search --va 五十嵐ナナ --age r18 --sort dl_count --limit 10
-asmrone browse popular --sort dl_count --limit 10
-asmrone browse latest --subtitle --limit 5
+asmrone-master browse search 耳かき --tag 添い寝 --min-rate 4.5 --limit 20
+asmrone-master browse search --va 五十嵐ナナ --age r18 --sort dl_count --limit 10
+asmrone-master browse popular --sort dl_count --limit 10
+asmrone-master browse latest --subtitle --limit 5
 ```
 
 标签筛选默认按 `default_tagger` 的命名规则拼接查询串，可在 `config tagger` 中调整。
 
-### `asmrone dl` — 下载
+### `asmrone-master dl` — 下载
 
 | 子命令 | 说明 |
 |---|---|
@@ -387,12 +433,12 @@ asmrone browse latest --subtitle --limit 5
 `search` / `latest` / `popular` / `rec` 额外支持与 `browse` 相同的筛选、排序参数，以及 `--page`、`--page-size`、`--limit`。`--limit` 会跨页拉取直到凑够目标条数，而不是截断第一页。
 
 ```bash
-asmrone dl search 耳かき --limit 5
-asmrone dl latest --limit 10 --dry-run
-asmrone dl get RJ01685011 RJ01685012 --concurrency 8
+asmrone-master dl search 耳かき --limit 5
+asmrone-master dl latest --limit 10 --dry-run
+asmrone-master dl get RJ01685011 RJ01685012 --concurrency 8
 ```
 
-### `asmrone library` — 本地作品管理
+### `asmrone-master library` — 本地作品管理
 
 | 子命令 | 说明 |
 |---|---|
@@ -410,18 +456,18 @@ asmrone dl get RJ01685011 RJ01685012 --concurrency 8
 | `view refresh` / `view remove <ID>` | 管理 `view/` 下的软链接 |
 
 ```bash
-asmrone library list --stored --size
-asmrone library verify --all
-asmrone library recover RJ01685011 --regex "track0[1-3]"
-asmrone library prune            # 先预览
-asmrone library prune --apply    # 确认删除
-asmrone library remove RJ01685011 --files --dry-run   # 先确认再删
-asmrone library hold RJ01685011 --clear
+asmrone-master library list --stored --size
+asmrone-master library verify --all
+asmrone-master library recover RJ01685011 --regex "track0[1-3]"
+asmrone-master library prune            # 先预览
+asmrone-master library prune --apply    # 确认删除
+asmrone-master library remove RJ01685011 --files --dry-run   # 先确认再删
+asmrone-master library hold RJ01685011 --clear
 ```
 
 > `library remove` 是唯一能从命令行回收磁盘空间的方式。建议先加 `--dry-run` 看清将要删除的内容，再执行真实删除。
 
-### `asmrone player` — 播放器
+### `asmrone-master player` — 播放器
 
 | 参数 | 说明 |
 |---|---|
@@ -436,35 +482,35 @@ asmrone library hold RJ01685011 --clear
 
 | 命令 | 说明 |
 |---|---|
-| `asmrone info <ID> [--json] [--local] [--save]` | 作品详情；`--local` 完全离线读库，`--save` 只存元数据不下载 |
-| `asmrone open <ID> [--download]` | 在系统文件管理器中打开作品目录 |
-| `asmrone review <ID> [--star N] [--comment T] [--progress S] [--push] [--push-only]` | 评分 / 评论 / 收听状态；未入库作品加 `--push` 可直接写云端 |
-| `asmrone pl list/works/create/add/drop/remove` | 本地与云端播放列表管理；支持 `[playlist_aliases]` 短名 |
-| `asmrone vote list/cast/attach/show` | 标签列表、投票、挂标签、查看作品标签（需真实账号） |
-| `asmrone sync pull/push/whoami` | 评价数据云端同步；受 `[sync]` 开关控制，`--all` 可覆盖 |
-| `asmrone utils cover <ID>` | 缓存封面到作品目录 |
-| `asmrone utils vtt2lrc <VTT> [--output LRC]` | WebVTT 转 LRC 字幕 |
-| `asmrone auth status/login/logout` | 会话状态、强制登录、清除令牌 |
-| `asmrone doctor [--offline]` | 环境、配置、数据库、代理、连通性诊断 |
-| `asmrone completion <SHELL>` | 生成 bash/zsh/fish/powershell 补全（无需配置即可运行） |
+| `asmrone-master info <ID> [--json] [--local] [--save]` | 作品详情；`--local` 完全离线读库，`--save` 只存元数据不下载 |
+| `asmrone-master open <ID> [--download]` | 在系统文件管理器中打开作品目录 |
+| `asmrone-master review <ID> [--star N] [--comment T] [--progress S] [--push] [--push-only]` | 评分 / 评论 / 收听状态；未入库作品加 `--push` 可直接写云端 |
+| `asmrone-master pl list/works/create/add/drop/remove` | 本地与云端播放列表管理；支持 `[playlist_aliases]` 短名 |
+| `asmrone-master vote list/cast/attach/show` | 标签列表、投票、挂标签、查看作品标签（需真实账号） |
+| `asmrone-master sync pull/push/whoami` | 评价数据云端同步；受 `[sync]` 开关控制，`--all` 可覆盖 |
+| `asmrone-master utils cover <ID>` | 缓存封面到作品目录 |
+| `asmrone-master utils vtt2lrc <VTT> [--output LRC]` | WebVTT 转 LRC 字幕 |
+| `asmrone-master auth status/login/logout` | 会话状态、强制登录、清除令牌 |
+| `asmrone-master doctor [--offline]` | 环境、配置、数据库、代理、连通性诊断 |
+| `asmrone-master completion <SHELL>` | 生成 bash/zsh/fish/powershell 补全（无需配置即可运行） |
 
 `review --progress` 接受：`marked`、`listening`、`listened`、`replay`、`postponed`、`none`。
 
 标签相关命令既接受数字 id，也接受标签名，名称存在歧义时会列出候选让你挑选：
 
 ```bash
-asmrone vote cast RJ01685011 添い寝 --down
-asmrone vote attach RJ01685011 添い寝,耳かき
-asmrone vote show RJ01685011
+asmrone-master vote cast RJ01685011 添い寝 --down
+asmrone-master vote attach RJ01685011 添い寝,耳かき
+asmrone-master vote show RJ01685011
 ```
 
 播放列表命令的 `works` / `drop` 用同一个短名解析逻辑，`--cloud` 时还会查 `[playlist_aliases]`：
 
 ```bash
-asmrone pl works liked --cloud
-asmrone pl add liked RJ01685011 --push
-asmrone pl drop liked RJ01685011 --push
-asmrone pl remove 3 --cloud
+asmrone-master pl works liked --cloud
+asmrone-master pl add liked RJ01685011 --push
+asmrone-master pl drop liked RJ01685011 --push
+asmrone-master pl remove 3 --cloud
 ```
 
 ---
@@ -510,7 +556,7 @@ if let Some(reason) = self.budget_exceeded(local_id, required).await? {
 `--dry-run` 只拉取元数据与文件列表，**不创建目录、不写数据库、不传输任何字节**：
 
 ```bash
-$ asmrone dl latest --limit 3 --dry-run
+$ asmrone-master dl latest --limit 3 --dry-run
 RJ01685011: 19 file(s), 344.1 MiB
 RJ01685012: 12 file(s), 210.5 MiB
 RJ01685013: skipped (already present in storage)
@@ -573,10 +619,10 @@ storage budget exceeded: ... budget is 1.0 GiB (used 5.7 GiB)
 ## 播放器
 
 ```bash
-asmrone player RJ01685011          # 播放已入库作品
-asmrone player 12345678            # 远程 id，按需缓存播放
-asmrone player --dir ~/Music/asmr  # 播放任意目录
-asmrone player --dir . --no-cover  # 禁用封面
+asmrone-master player RJ01685011          # 播放已入库作品
+asmrone-master player 12345678            # 远程 id，按需缓存播放
+asmrone-master player --dir ~/Music/asmr  # 播放任意目录
+asmrone-master player --dir . --no-cover  # 禁用封面
 ```
 
 播放器会自动扫描目录中的媒体文件（`.mp3` `.wav` `.m4a` `.flac` `.wma` `.mp4` `.mkv` `.avi` `.wmv`），并配对同名 `.lrc` 歌词；遇到 `.vtt` 会自动转换。
@@ -684,13 +730,13 @@ cargo test cli::tests         # 补全候选值与参数校验
 用 `ASMRONE_HOME` 指向临时目录可做隔离实验，不影响真实数据：
 
 ```bash
-ASMRONE_HOME=/tmp/asmrone-test ./target/debug/asmrone doctor
+ASMRONE_HOME=/tmp/asmrone-test ./target/debug/asmrone-master doctor
 ```
 
 日志通过 `tracing` 输出到 stderr，用 `RUST_LOG` 控制级别：
 
 ```bash
-RUST_LOG=debug asmrone dl get RJ01685011
+RUST_LOG=debug asmrone-master dl get RJ01685011
 ```
 
 ### 代码规范

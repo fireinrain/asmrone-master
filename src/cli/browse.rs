@@ -1,7 +1,7 @@
-//! `asmrone browse` — read-only discovery of works on asmr.one.
+//! `asmrone-master browse` — read-only discovery of works on asmr.one.
 //!
 //! Listing never downloads anything; it prints one row per work so the user
-//! can pick ids and feed them to `asmrone dl get`.
+//! can pick ids and feed them to `asmrone-master dl get`.
 
 use anyhow::Result;
 use clap::{Args, Subcommand};

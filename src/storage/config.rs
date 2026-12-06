@@ -14,7 +14,7 @@ pub const DEFAULT_PASSWORD: &str = "guest";
 /// Comment block prepended to a freshly generated `config.toml`.
 const TEMPLATE_HEADER: &str = r#"# asmr.one client configuration.
 # Every file lives under the application root (default ~/.asmrone-master/).
-# Change values here or use `asmrone config --help` for guided edits.
+# Change values here or use `asmrone-master config --help` for guided edits.
 "#;
 
 /// Proxy protocols the client can route traffic through.

@@ -7,7 +7,7 @@ use crate::service::api::{BrowseParams, Order};
 use crate::storage::db::SCHEMA_VERSION;
 use crate::storage::files::format_bytes;
 
-/// `asmrone doctor` — verify the environment, config, database, and network.
+/// `asmrone-master doctor` — verify the environment, config, database, and network.
 #[derive(Debug, Args)]
 pub struct DoctorArgs {
     /// Skip the network reachability check.
@@ -18,7 +18,7 @@ pub struct DoctorArgs {
 pub async fn run(ctx: &AppContext, args: DoctorArgs) -> Result<()> {
     let mut failures = 0usize;
 
-    println!("asmrone {}", env!("CARGO_PKG_VERSION"));
+    println!("asmrone-master {}", env!("CARGO_PKG_VERSION"));
     println!();
 
     report(

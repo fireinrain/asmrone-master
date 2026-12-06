@@ -61,7 +61,7 @@ pub async fn run(ctx: &AppContext, args: VoteArgs) -> Result<()> {
 /// Resolve a tag given either a numeric id or an exact name.
 ///
 /// Names are looked up against the full tag catalogue, which is the same list
-/// `asmrone vote list` prints, so users never have to copy ids by hand.
+/// `asmrone-master vote list` prints, so users never have to copy ids by hand.
 async fn resolve_tag(ctx: &AppContext, tag: &str) -> Result<i64> {
     if let Ok(id) = tag.trim().parse::<i64>() {
         return Ok(id);
@@ -249,7 +249,7 @@ where
     if mentions_guest {
         anyhow::anyhow!(
             "asmr.one does not allow the guest account to vote or attach tags; \
-             sign in with a real account via `asmrone config account <user> <password>`"
+             sign in with a real account via `asmrone-master config account <user> <password>`"
         )
     } else {
         err
