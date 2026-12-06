@@ -10,7 +10,6 @@ use crate::domain::id::is_local_source_id;
 use crate::service::api::{BrowseParams, Order};
 use crate::service::download::Overwrite;
 use crate::service::sync_download::{DownloadOptions, DownloadReport, Downloader};
-use crate::storage::db::TagStrategy;
 use crate::storage::files::format_bytes;
 
 /// `asmrone dl` — download works from asmr.one.

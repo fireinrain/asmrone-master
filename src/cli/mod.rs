@@ -15,6 +15,7 @@ pub mod pl;
 pub mod player;
 pub mod review;
 pub mod sync;
+pub mod table;
 pub mod utils;
 pub mod vote;
 
@@ -103,6 +104,13 @@ pub fn label(id: i64) -> String {
     long_about = "Browse, download, and play ASMR works from asmr.one in your terminal."
 )]
 pub struct Cli {
+    /// Render listings as a table that adapts to the terminal width.
+    ///
+    /// Long fields are shortened with `...` instead of pushing the line past
+    /// the right edge, which keeps wide CJK titles readable in narrow windows.
+    #[arg(long, global = true)]
+    pub pretty: bool,
+
     #[command(subcommand)]
     pub command: Option<Command>,
 }

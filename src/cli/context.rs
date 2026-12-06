@@ -19,6 +19,8 @@ pub struct AppContext {
     pub db: Arc<tokio::sync::Mutex<Database>>,
     pub api: Arc<ApiClient>,
     pub filters: Vec<FilenameFilter>,
+    /// Render listings as terminal-width aware tables instead of fixed columns.
+    pub pretty: bool,
 }
 
 impl AppContext {
@@ -26,7 +28,7 @@ impl AppContext {
     ///
     /// A missing `config.toml` is generated from defaults and used straight
     /// away, so the first command a user runs already works.
-    pub async fn load() -> Result<Self> {
+    pub async fn load(pretty: bool) -> Result<Self> {
         let paths = AppPaths::discover().context("cannot locate the application directory")?;
         paths
             .ensure_all()
@@ -55,6 +57,7 @@ impl AppContext {
             db: Arc::new(tokio::sync::Mutex::new(db)),
             api,
             filters,
+            pretty,
         })
     }
 

@@ -39,7 +39,7 @@ fn run(cli: Cli) -> Result<()> {
         .context("failed to start the async runtime")?;
 
     runtime.block_on(async move {
-        let ctx = cli::context::AppContext::load().await?;
+        let ctx = cli::context::AppContext::load(cli.pretty).await?;
         dispatch(&ctx, command).await
     })
 }

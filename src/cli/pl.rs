@@ -133,28 +133,73 @@ fn alias(ctx: &AppContext, identifier: &str) -> String {
 
 async fn list(ctx: &AppContext, cloud_only: bool, local_only: bool) -> Result<()> {
     if !cloud_only {
-        let db = ctx.db.lock().await;
-        let local = db.list_playlists(None)?;
+        let local = {
+            let db = ctx.db.lock().await;
+            db.list_playlists(None)?
+        };
         if local.is_empty() {
             println!("(no local playlists)");
-        }
-        for playlist in local {
-            println!(
-                "[local {}] {}  ({} works)",
-                playlist.id, playlist.name, playlist.works_count
+        } else if ctx.pretty {
+            let records: Vec<Vec<String>> = local
+                .iter()
+                .map(|playlist| {
+                    vec![
+                        playlist.id.to_string(),
+                        playlist.name.clone(),
+                        playlist.works_count.to_string(),
+                    ]
+                })
+                .collect();
+            crate::cli::table::print(
+                &["id", "name", "works"],
+                &records,
+                &[
+                    crate::cli::table::Align::Right,
+                    crate::cli::table::Align::Left,
+                    crate::cli::table::Align::Right,
+                ],
             );
+        } else {
+            for playlist in local {
+                println!(
+                    "[local {}] {}  ({} works)",
+                    playlist.id, playlist.name, playlist.works_count
+                );
+            }
         }
     }
     if !local_only {
         let (cloud, total) = ctx.api.playlists(1, 100, "all").await?;
         if cloud.is_empty() {
             println!("(no cloud playlists)");
-        }
-        for playlist in cloud {
-            println!(
-                "[cloud {}] {}  ({} works, {total} total)",
-                playlist.id, playlist.name, playlist.works_count
+        } else if ctx.pretty {
+            let records: Vec<Vec<String>> = cloud
+                .iter()
+                .map(|playlist| {
+                    vec![
+                        playlist.id.to_string(),
+                        playlist.name.clone(),
+                        playlist.works_count.to_string(),
+                    ]
+                })
+                .collect();
+            crate::cli::table::print(
+                &["id", "name", "works"],
+                &records,
+                &[
+                    crate::cli::table::Align::Right,
+                    crate::cli::table::Align::Left,
+                    crate::cli::table::Align::Right,
+                ],
             );
+            println!("{total} cloud playlist(s) in total");
+        } else {
+            for playlist in cloud {
+                println!(
+                    "[cloud {}] {}  ({} works, {total} total)",
+                    playlist.id, playlist.name, playlist.works_count
+                );
+            }
         }
     }
     Ok(())
@@ -305,7 +350,7 @@ async fn works(
             .iter()
             .filter_map(crate::cli::browse::WorkRow::from_value)
             .collect();
-        crate::cli::browse::print_rows(&rows);
+        crate::cli::browse::print_rows(&rows, ctx.pretty);
         println!("\n{} work(s) in total", page.total_count);
         return Ok(());
     }
@@ -324,6 +369,39 @@ async fn works(
         db.playlist_works(playlist.id)?
     };
     println!("{} ({}, {} works)", playlist.name, playlist.id, works.len());
+    if ctx.pretty {
+        let records: Vec<Vec<String>> = works
+            .iter()
+            .map(|work| {
+                let label = crate::domain::id::id_to_source_name(work.id)
+                    .unwrap_or_else(|_| work.id.to_string());
+                let title = if work.title.is_empty() {
+                    work.remote_id
+                        .map(|id| format!("#{id}"))
+                        .unwrap_or_else(|| work.id.to_string())
+                } else {
+                    work.title.clone()
+                };
+                vec![
+                    label,
+                    work.total_size.to_string(),
+                    title,
+                    if work.stored { "stored" } else { "" }.to_string(),
+                ]
+            })
+            .collect();
+        crate::cli::table::print(
+            &["name", "size", "title", "stored"],
+            &records,
+            &[
+                crate::cli::table::Align::Left,
+                crate::cli::table::Align::Right,
+                crate::cli::table::Align::Left,
+                crate::cli::table::Align::Left,
+            ],
+        );
+        return Ok(());
+    }
     for work in works {
         let label =
             crate::domain::id::id_to_source_name(work.id).unwrap_or_else(|_| work.id.to_string());

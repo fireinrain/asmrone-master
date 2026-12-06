@@ -1,6 +1,6 @@
 [package]
 name = "asmrone-master"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 description = "A Rust CLI/TUI client for asmr.one"
@@ -62,3 +62,4 @@ ratatui-image = { version = "8", default-features = false, features = ["crosster
 rodio = "0.21"
 crossterm = "0.28"
 tabled = "0.22"
+unicode-width = "0.2"

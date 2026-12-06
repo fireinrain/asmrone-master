@@ -348,9 +348,13 @@ where
 }
 
 /// Print one aligned row per work.
-pub fn print_rows(rows: &[WorkRow]) {
+pub fn print_rows(rows: &[WorkRow], pretty: bool) {
     if rows.is_empty() {
         println!("no works matched");
+        return;
+    }
+    if pretty {
+        print_rows_pretty(rows);
         return;
     }
     for row in rows {
@@ -375,6 +379,46 @@ pub fn print_rows(rows: &[WorkRow]) {
     }
 }
 
+/// Render works as a terminal-width aware table for `--pretty`.
+fn print_rows_pretty(rows: &[WorkRow]) {
+    let records: Vec<Vec<String>> = rows
+        .iter()
+        .map(|row| {
+            let rating = match row.rating {
+                Some(rating) => format!("★{rating:.2}"),
+                None => "★-".to_string(),
+            };
+            let release = if row.release.is_empty() {
+                "-".to_string()
+            } else {
+                row.release.clone()
+            };
+            vec![
+                row.name.clone(),
+                rating,
+                row.dl_count.to_string(),
+                release,
+                row.title.clone(),
+                row.circle.clone(),
+                row.tags.join(","),
+            ]
+        })
+        .collect();
+    crate::cli::table::print(
+        &["name", "rating", "dl", "release", "title", "circle", "tags"],
+        &records,
+        &[
+            crate::cli::table::Align::Left,
+            crate::cli::table::Align::Left,
+            crate::cli::table::Align::Right,
+            crate::cli::table::Align::Left,
+            crate::cli::table::Align::Left,
+            crate::cli::table::Align::Left,
+            crate::cli::table::Align::Left,
+        ],
+    );
+}
+
 pub async fn run(ctx: &AppContext, args: BrowseArgs) -> Result<()> {
     match args.command {
         BrowseCommand::Latest {
@@ -394,7 +438,7 @@ pub async fn run(ctx: &AppContext, args: BrowseArgs) -> Result<()> {
                 list.limit,
             )
             .await?;
-            print_rows(&rows_of(&works));
+            print_rows(&rows_of(&works), ctx.pretty);
         }
         BrowseCommand::Popular { list } => {
             let works = paged(
@@ -407,7 +451,7 @@ pub async fn run(ctx: &AppContext, args: BrowseArgs) -> Result<()> {
                 list.limit,
             )
             .await?;
-            print_rows(&rows_of(&works));
+            print_rows(&rows_of(&works), ctx.pretty);
         }
         BrowseCommand::Rec { list } => {
             let works = paged(
@@ -420,7 +464,7 @@ pub async fn run(ctx: &AppContext, args: BrowseArgs) -> Result<()> {
                 list.limit,
             )
             .await?;
-            print_rows(&rows_of(&works));
+            print_rows(&rows_of(&works), ctx.pretty);
         }
         BrowseCommand::Search {
             keywords,
@@ -447,7 +491,7 @@ pub async fn run(ctx: &AppContext, args: BrowseArgs) -> Result<()> {
                 list.limit,
             )
             .await?;
-            print_rows(&rows_of(&works));
+            print_rows(&rows_of(&works), ctx.pretty);
         }
     }
     Ok(())

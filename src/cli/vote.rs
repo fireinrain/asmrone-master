@@ -110,6 +110,7 @@ async fn list(ctx: &AppContext, filter: Option<&str>) -> Result<()> {
     let tags = ctx.api.all_tags().await?;
     let keyword = filter.map(str::to_lowercase);
     let mut printed = 0usize;
+    let mut records = Vec::new();
     if let Some(entries) = tags.as_array() {
         for entry in entries {
             let Some(id) = entry.get("id").and_then(serde_json::Value::as_i64) else {
@@ -124,12 +125,25 @@ async fn list(ctx: &AppContext, filter: Option<&str>) -> Result<()> {
             {
                 continue;
             }
-            println!("{id:>6}  {name}");
+            if ctx.pretty {
+                records.push(vec![id.to_string(), name.to_string()]);
+            } else {
+                println!("{id:>6}  {name}");
+            }
             printed += 1;
         }
     }
     if printed == 0 {
         println!("no tags matched");
+    } else if ctx.pretty {
+        crate::cli::table::print(
+            &["id", "name"],
+            &records,
+            &[
+                crate::cli::table::Align::Right,
+                crate::cli::table::Align::Left,
+            ],
+        );
     }
     Ok(())
 }
@@ -180,6 +194,7 @@ async fn show(ctx: &AppContext, id: i64, filter: Option<&str>) -> Result<()> {
         return Ok(());
     }
     let mut printed = 0usize;
+    let mut records = Vec::new();
     for tag in &info.tags {
         if let Some(keyword) = &keyword
             && !tag.name.to_lowercase().contains(keyword)
@@ -191,11 +206,29 @@ async fn show(ctx: &AppContext, id: i64, filter: Option<&str>) -> Result<()> {
             -1 => " ▼",
             _ => "",
         };
-        println!("{:>6}  {:<24} {:>5}{my_vote}", tag.id, tag.name, tag.rank());
+        if ctx.pretty {
+            records.push(vec![
+                tag.id.to_string(),
+                tag.name.clone(),
+                format!("{}{my_vote}", tag.rank()),
+            ]);
+        } else {
+            println!("{:>6}  {:<24} {:>5}{my_vote}", tag.id, tag.name, tag.rank());
+        }
         printed += 1;
     }
     if printed == 0 {
         println!("no tags matched");
+    } else if ctx.pretty {
+        crate::cli::table::print(
+            &["id", "name", "rank"],
+            &records,
+            &[
+                crate::cli::table::Align::Right,
+                crate::cli::table::Align::Left,
+                crate::cli::table::Align::Right,
+            ],
+        );
     }
     Ok(())
 }

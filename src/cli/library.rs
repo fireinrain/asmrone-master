@@ -212,6 +212,7 @@ async fn list(
         }
     };
     let mut printed = 0usize;
+    let mut records = Vec::new();
     for work in works {
         let flags = format!(
             "{}{}",
@@ -219,7 +220,19 @@ async fn list(
             if work.held { "H" } else { "-" }
         );
         let name = label(work.id);
-        if show_size {
+        if ctx.pretty {
+            let mut record = vec![
+                name,
+                format!("★{}", work.star),
+                flags,
+                work.title.clone(),
+                work.circle_name.clone(),
+            ];
+            if show_size {
+                record.insert(3, format_bytes(work.total_size.max(0) as u64));
+            }
+            records.push(record);
+        } else if show_size {
             println!(
                 "{:<10} ★{:<2} {:<3} {:<9} {}  [{}]",
                 name,
@@ -236,6 +249,24 @@ async fn list(
             );
         }
         printed += 1;
+    }
+    if ctx.pretty && !records.is_empty() {
+        let headers = if show_size {
+            vec!["name", "rating", "flags", "size", "title", "circle"]
+        } else {
+            vec!["name", "rating", "flags", "title", "circle"]
+        };
+        let mut aligns = vec![
+            crate::cli::table::Align::Left,
+            crate::cli::table::Align::Left,
+            crate::cli::table::Align::Left,
+        ];
+        if show_size {
+            aligns.push(crate::cli::table::Align::Right);
+        }
+        aligns.push(crate::cli::table::Align::Left);
+        aligns.push(crate::cli::table::Align::Left);
+        crate::cli::table::print(&headers, &records, &aligns);
     }
     if printed == 0 {
         println!("no matching works");

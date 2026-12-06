@@ -24,6 +24,7 @@
 - [目录结构](#目录结构)
 - [配置](#配置)
 - [命令参考](#命令参考)
+  - [全局选项](#全局选项)
   - [browse](#asmrone-browse--只读发现)
   - [dl](#asmrone-dl--下载)
   - [library](#asmrone-library--本地作品管理)
@@ -51,6 +52,7 @@
 | **代理支持** | `http` / `https` / `socks5`，裸 `host:port` 自动补全 |
 | **云端同步** | 评分、评论、收听状态双向同步；本地与云端播放列表管理 |
 | **限速与重试** | 并发信号量 + RPS 节流 + 指数退避重试 |
+| **自适应表格** | 全局 `--pretty` 让列表按终端宽度排版，超长字段截断为 `...`，CJK 全角字符对齐不错位 |
 
 ---
 
@@ -299,6 +301,24 @@ asmrone config tags --strategy accept_all --filter noisy,quiet
 ---
 
 ## 命令参考
+
+### 全局选项
+
+`--pretty` 是全局标志，可放在子命令前或后，对所有列表型输出生效：
+
+| 选项 | 说明 |
+|---|---|
+| `--pretty` | 以自适应终端宽度的表格渲染列表；超长字段截断为 `...` |
+
+默认输出保持固定宽度、无边框的紧凑风格，便于 `grep`、`awk` 等管道处理。加上 `--pretty` 后切换为 `psql` 风格的表格：按终端实际宽度分配列宽，短列（编号、评分、日期、下载量）保持完整，只有真正超长的 `title`、`tags`、`circle` 才会被截断。截断按**显示宽度**计算，CJK 全角字符不会被切坏，也不会产生乱码替换符。
+
+```bash
+asmrone browse search 护士 --limit 20 --pretty
+asmrone --pretty library list --size
+asmrone vote show RJ01685011 --pretty
+```
+
+生效范围：`browse`（`latest`/`popular`/`rec`/`search`）、`library list`、`vote list`/`vote show`、`pl list`/`pl works`。输出被管道接管、拿不到终端宽度时回退到 120 列。
 
 ### `asmrone browse` — 只读发现
 
