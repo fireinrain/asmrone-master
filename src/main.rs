@@ -24,14 +24,20 @@ fn run(cli: Cli) -> Result<()> {
         return Ok(());
     };
 
-    // Completion and help-style commands must not require a usable config or
-    // database, so they are handled before the runtime and context are built.
-    if let Command::Completion(args) = command {
-        let mut cmd = Cli::command();
-        let name = cmd.get_name().to_string();
-        clap_complete::generate(args.shell, &mut cmd, name, &mut std::io::stdout());
-        return Ok(());
-    }
+    // Completion and self-management commands must not require a usable config
+    // or database, so they are handled before the runtime and context are built.
+    // This keeps `self uninstall --all` working even after the data directory
+    // has already been removed.
+    let command = match command {
+        Command::Completion(args) => {
+            let mut cmd = Cli::command();
+            let name = cmd.get_name().to_string();
+            clap_complete::generate(args.shell, &mut cmd, name, &mut std::io::stdout());
+            return Ok(());
+        }
+        Command::SelfCmd(args) => return cli::self_cmd::run(args),
+        other => other,
+    };
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -60,7 +66,7 @@ async fn dispatch(ctx: &cli::context::AppContext, command: Command) -> Result<()
         Command::Config(args) => cli::config::run(ctx, args).await,
         Command::Auth(args) => cli::auth::run(ctx, args).await,
         Command::Doctor(args) => cli::doctor::run(ctx, args).await,
-        Command::Completion(_) => Ok(()),
+        Command::SelfCmd(_) | Command::Completion(_) => Ok(()),
     }
 }
 

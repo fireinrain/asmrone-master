@@ -14,6 +14,7 @@ pub mod open;
 pub mod pl;
 pub mod player;
 pub mod review;
+pub mod self_cmd;
 pub mod sync;
 pub mod table;
 pub mod utils;
@@ -145,6 +146,9 @@ pub enum Command {
     Auth(auth::AuthArgs),
     /// Check the environment, config, database, and connectivity.
     Doctor(doctor::DoctorArgs),
+    /// Show build details and manage this installation.
+    #[command(name = "self")]
+    SelfCmd(self_cmd::SelfArgs),
     /// Generate a shell completion script for this program.
     Completion(CompletionArgs),
 }

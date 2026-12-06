@@ -167,6 +167,27 @@ fish 还有一条更隐蔽的限制：它只处理两层子命令路径，**三�
 
 `cli::tests::every_command_and_option_reaches_the_script` 会在四种 shell 上逐条核对命令名与选项，上述情况一旦发生即测试失败。
 
+### `self` 命令
+
+`self` 管理这份安装本身，和 `completion` 一样在加载配置与数据库之前处理，所以数据目录被删掉后 `self uninstall` 仍然能跑：
+
+| 命令 | 说明 |
+|---|---|
+| `self show` | 打印版本号、构建时间、产品名 `ASMRONE-MASTER` 与仓库地址 |
+| `self update` | 二次确认后调用官方安装脚本，把当前二进制替换为最新版本 |
+| `self uninstall` | 二次确认后删除二进制，数据目录保留 |
+| `self uninstall --all` | 二次确认后删除二进制 **和** 整个数据目录 |
+
+```bash
+asmrone-master self show
+asmrone-master self update
+asmrone-master self uninstall --all
+```
+
+构建时间由 `build.rs` 在编译时写入二进制，尊重 `SOURCE_DATE_EPOCH` 以便可复现构建；未设置时取编译当时的墙上时间，运行时用 `chrono` 格式化为 UTC。
+
+确认提示只认 `y` / `yes`：空行、其他输入、以及非交互终端（例如管道、CI）一律视为拒绝，避免脚本误删。Windows 下运行中的二进制被系统锁定，`update` 会先把它改名为 `.old` 再调 PowerShell 安装脚本，失败则回滚；`uninstall` 同样先改名，再交给后台 `cmd` 在进程退出后删除。
+
 ---
 
 ## 快速开始
@@ -492,6 +513,7 @@ asmrone-master library hold RJ01685011 --clear
 | `asmrone-master utils vtt2lrc <VTT> [--output LRC]` | WebVTT 转 LRC 字幕 |
 | `asmrone-master auth status/login/logout` | 会话状态、强制登录、清除令牌 |
 | `asmrone-master doctor [--offline]` | 环境、配置、数据库、代理、连通性诊断 |
+| `asmrone-master self show/update/uninstall` | 查看构建信息、升级、卸载（无需配置即可运行） |
 | `asmrone-master completion <SHELL>` | 生成 bash/zsh/fish/powershell 补全（无需配置即可运行） |
 
 `review --progress` 接受：`marked`、`listening`、`listened`、`replay`、`postponed`、`none`。
