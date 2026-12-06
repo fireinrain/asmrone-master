@@ -2,7 +2,7 @@ use anyhow::Result;
 use clap::{Args, Subcommand};
 
 use crate::cli::context::AppContext;
-use crate::service::sync::SyncService;
+use crate::service::sync::{ReviewField, SyncService};
 
 #[derive(Debug, Args)]
 pub struct SyncArgs {
@@ -13,12 +13,19 @@ pub struct SyncArgs {
 #[derive(Debug, Subcommand)]
 pub enum SyncCommand {
     /// Pull reviews from the cloud and merge them into the local database.
-    Pull,
+    Pull {
+        /// Override the `[sync]` config and pull every review field.
+        #[arg(long)]
+        all: bool,
+    },
     /// Push every stored work's review fields to the cloud.
     Push {
         /// Work ids to push; defaults to all works with review data.
-        #[arg(value_name = "ID")]
+        #[arg(value_name = "ID", value_parser = crate::cli::work_id)]
         ids: Vec<i64>,
+        /// Override the `[sync]` config and push every review field.
+        #[arg(long)]
+        all: bool,
     },
     /// Print the authenticated account name.
     Whoami,
@@ -27,11 +34,13 @@ pub enum SyncCommand {
 pub async fn run(ctx: &AppContext, args: SyncArgs) -> Result<()> {
     let service = ctx.sync_service();
     match args.command {
-        SyncCommand::Pull => {
-            let updated = service.pull_and_apply().await?;
+        SyncCommand::Pull { all } => {
+            let fields = sync_fields(ctx, all);
+            let reviews = service.pull_reviews().await?;
+            let updated = service.apply_reviews_with(&reviews, &fields).await?;
             println!("pulled {updated} review(s) from the cloud");
         }
-        SyncCommand::Push { ids } => push(ctx, &service, ids).await?,
+        SyncCommand::Push { ids, all } => push(ctx, &service, ids, sync_fields(ctx, all)).await?,
         SyncCommand::Whoami => {
             let name = service.identify().await?;
             println!("{name}");
@@ -40,7 +49,39 @@ pub async fn run(ctx: &AppContext, args: SyncArgs) -> Result<()> {
     Ok(())
 }
 
-async fn push(ctx: &AppContext, service: &SyncService, ids: Vec<i64>) -> Result<()> {
+/// Which review fields the `[sync]` block enables.
+///
+/// An empty selection means "nothing configured"; falling back to every field
+/// keeps `asmrone sync pull` useful out of the box instead of silently doing
+/// nothing, while an explicit `--all` always wins.
+fn sync_fields(ctx: &AppContext, all: bool) -> Vec<ReviewField> {
+    if all {
+        return ReviewField::ALL.to_vec();
+    }
+    let sync = &ctx.config.sync;
+    let mut fields = Vec::new();
+    if sync.star {
+        fields.push(ReviewField::Star);
+    }
+    if sync.comment {
+        fields.push(ReviewField::Comment);
+    }
+    if sync.progress {
+        fields.push(ReviewField::Progress);
+    }
+    if fields.is_empty() {
+        ReviewField::ALL.to_vec()
+    } else {
+        fields
+    }
+}
+
+async fn push(
+    ctx: &AppContext,
+    service: &SyncService,
+    ids: Vec<i64>,
+    fields: Vec<ReviewField>,
+) -> Result<()> {
     let targets = if ids.is_empty() {
         let db = ctx.db.lock().await;
         db.list_works(u32::MAX, false, false)?
@@ -56,25 +97,17 @@ async fn push(ctx: &AppContext, service: &SyncService, ids: Vec<i64>) -> Result<
     };
     let mut pushed = 0usize;
     for work in &targets {
-        let Some(remote) = work.remote_id else {
+        if work.remote_id.is_none() {
             continue;
-        };
+        }
         if work.star == 0 && work.comment.is_empty() && work.progress.is_none() {
             continue;
         }
-        let changes = SyncService::review_changes(
-            work,
-            &[
-                crate::service::sync::ReviewField::Star,
-                crate::service::sync::ReviewField::Comment,
-                crate::service::sync::ReviewField::Progress,
-            ],
-        );
+        let changes = SyncService::review_changes(work, &fields);
         match service.push_review(work.id, changes).await {
             Ok(_) => pushed += 1,
-            Err(err) => eprintln!("RJ{}: {err}", work.id),
+            Err(err) => eprintln!("{}: {err}", crate::cli::label(work.id)),
         }
-        let _ = remote;
     }
     println!("pushed {pushed} review(s) to the cloud");
     Ok(())

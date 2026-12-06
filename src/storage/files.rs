@@ -203,6 +203,31 @@ impl FileManager {
         Ok(moved)
     }
 
+    /// Delete a work's directory from one location.
+    ///
+    /// Returns `false` when the directory was already absent, so callers can
+    /// distinguish "deleted" from "nothing to do" without an error.
+    pub fn remove_work(&self, local_id: i64, location: Location) -> Result<bool> {
+        let path = self.work_path(local_id, location)?;
+        if !path.exists() {
+            return Ok(false);
+        }
+        std::fs::remove_dir_all(&path).map_err(|err| StorageError::Io {
+            path: path.display().to_string(),
+            source: err,
+        })?;
+        if location == Location::Storage
+            && let Some(view) = self.view_dir()
+        {
+            let name = self.work_name(local_id)?;
+            let link = view.join(&name);
+            if link.exists() {
+                let _ = std::fs::remove_file(&link);
+            }
+        }
+        Ok(true)
+    }
+
     /// List every work id present in a directory, skipping non-work entries.
     pub fn list(&self, location: Location) -> Result<Vec<i64>> {
         let dir = match location {
@@ -538,6 +563,37 @@ mod tests {
         );
         assert!(fm.remove_view_link(200_007).expect("remove"));
         assert!(!fm.remove_view_link(200_007).expect("remove again"));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn remove_work_deletes_directory_and_reports_absence() {
+        let root = temp_root("removework");
+        let fm = manager(&root);
+        let dir = fm.storage_dir().join("RJ200010");
+        std::fs::create_dir_all(dir.join("disc")).expect("mkdir");
+        std::fs::write(dir.join("disc/01.mp3"), b"audio").expect("write");
+
+        assert!(fm.remove_work(200_010, Location::Storage).expect("remove"));
+        assert!(!dir.exists());
+        assert!(
+            !fm.remove_work(200_010, Location::Storage)
+                .expect("remove again")
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn remove_work_clears_the_view_link() {
+        let root = temp_root("removeview");
+        let fm = manager(&root);
+        std::fs::create_dir_all(fm.storage_dir().join("RJ200011")).expect("mkdir");
+        fm.refresh_view().expect("view");
+        let link = root.join("view").join("RJ200011");
+        assert!(link.exists());
+
+        fm.remove_work(200_011, Location::Storage).expect("remove");
+        assert!(!link.exists());
         std::fs::remove_dir_all(&root).ok();
     }
 

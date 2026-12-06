@@ -4,7 +4,7 @@ use std::path::Path;
 use chrono::Local;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use crate::domain::id::{is_local_source_id, source_to_id};
+use crate::domain::id::{id_to_source_name, is_local_source_id, source_to_id};
 use crate::domain::models::{
     Progress, RecoverRecord, VoiceActor, WorkInfo, WorkTag, validate_recovery,
 };
@@ -105,10 +105,10 @@ pub enum TagStrategy {
 
 impl TagStrategy {
     pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "common_only" => Some(TagStrategy::CommonOnly),
-            "accept_all" => Some(TagStrategy::AcceptAll),
-            "except_rejected" => Some(TagStrategy::ExceptRejected),
+        match value.trim() {
+            "common_only" | "common" => Some(TagStrategy::CommonOnly),
+            "accept_all" | "all" => Some(TagStrategy::AcceptAll),
+            "except_rejected" | "rejected" => Some(TagStrategy::ExceptRejected),
             _ => None,
         }
     }
@@ -515,7 +515,8 @@ impl Database {
             .optional()?;
         if exists.is_none() {
             return Err(StorageError::Config(format!(
-                "work {local_id} is not in the local database"
+                "work {} is not in the local database",
+                display_id(local_id)
             )));
         }
 
@@ -582,6 +583,20 @@ impl Database {
         Ok(total)
     }
 
+    /// Ids of works whose recorded size is still unknown.
+    ///
+    /// Works downloaded before schema v2 never had their size measured, so
+    /// their `total_size` stays at `0` and understates the library total.
+    pub fn works_with_unknown_size(&self) -> Result<Vec<i64>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM asmr WHERE total_size = 0")?;
+        let ids = stmt
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<i64>>>()?;
+        Ok(ids)
+    }
+
     /// Mark a work as held and optionally append a dated note.
     pub fn set_held(&mut self, local_id: i64, comment: Option<&str>) -> Result<bool> {
         let current: Option<bool> = self
@@ -594,7 +609,8 @@ impl Database {
             .optional()?;
         let Some(already_held) = current else {
             return Err(StorageError::Config(format!(
-                "work {local_id} is not in the local database"
+                "work {} is not in the local database",
+                display_id(local_id)
             )));
         };
         let tx = self.conn.transaction()?;
@@ -617,6 +633,76 @@ impl Database {
         Ok(())
     }
 
+    /// Clear a work's held flag and optionally append a dated note.
+    ///
+    /// Mirrors [`Database::set_held`], returning whether the work was held
+    /// beforehand so the caller can report a no-op.
+    pub fn clear_held(&mut self, local_id: i64, comment: Option<&str>) -> Result<bool> {
+        let current: Option<bool> = self
+            .conn
+            .query_row(
+                "SELECT held FROM asmr WHERE id = ?1",
+                params![local_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(was_held) = current else {
+            return Err(StorageError::Config(format!(
+                "work {} is not in the local database",
+                display_id(local_id)
+            )));
+        };
+        let tx = self.conn.transaction()?;
+        tx.execute("UPDATE asmr SET held = 0 WHERE id = ?1", params![local_id])?;
+        if let Some(comment) = comment {
+            tx.execute(
+                "UPDATE asmr SET notes = COALESCE(notes, '') || ?1 WHERE id = ?2",
+                params![format!("{}: {comment}\n", today()), local_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(was_held)
+    }
+
+    /// Forget a work entirely: metadata, tags, voice actors, recovery records,
+    /// and playlist membership.
+    ///
+    /// Only database rows are removed; the caller decides whether to delete
+    /// files from disk.
+    pub fn forget_work(&mut self, local_id: i64) -> Result<bool> {
+        let exists: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM asmr WHERE id = ?1",
+                params![local_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Ok(false);
+        }
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM asmrs2tags WHERE asmr_id = ?1",
+            params![local_id],
+        )?;
+        tx.execute(
+            "DELETE FROM asmrs2vas WHERE asmr_id = ?1",
+            params![local_id],
+        )?;
+        tx.execute(
+            "DELETE FROM recovery_file WHERE work_id = ?1",
+            params![local_id],
+        )?;
+        tx.execute(
+            "DELETE FROM playlist_work WHERE work_id = ?1",
+            params![local_id],
+        )?;
+        tx.execute("DELETE FROM asmr WHERE id = ?1", params![local_id])?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     /// Replace a work's recovery records with a validated batch.
     pub fn save_recovery(&mut self, local_id: i64, records: Vec<RecoverRecord>) -> Result<()> {
         let records = validate_recovery(records)?;
@@ -630,7 +716,8 @@ impl Database {
             .optional()?;
         if exists.is_none() {
             return Err(StorageError::Config(format!(
-                "work {local_id} is not in the local database"
+                "work {} is not in the local database",
+                display_id(local_id)
             )));
         }
         let tx = self.conn.transaction()?;
@@ -809,7 +896,8 @@ impl Database {
                 .optional()?;
             if exists.is_none() {
                 return Err(StorageError::Config(format!(
-                    "work {work_id} is not in the local database"
+                    "work {} is not in the local database",
+                    display_id(work_id)
                 )));
             }
             added += tx.execute(
@@ -819,6 +907,39 @@ impl Database {
         }
         tx.commit()?;
         Ok(added)
+    }
+
+    /// Remove works from a local playlist, returning how many rows were deleted.
+    pub fn remove_playlist_works(&mut self, playlist_id: i64, work_ids: &[i64]) -> Result<usize> {
+        self.get_playlist(&playlist_id.to_string())?;
+        let tx = self.conn.transaction()?;
+        let mut removed = 0usize;
+        for &work_id in work_ids {
+            removed += tx.execute(
+                "DELETE FROM playlist_work WHERE playlist_id = ?1 AND work_id = ?2",
+                params![playlist_id, work_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(removed)
+    }
+
+    /// List the works stored in a local playlist, newest addition first.
+    pub fn playlist_works(&self, playlist_id: i64) -> Result<Vec<StoredWork>> {
+        self.get_playlist(&playlist_id.to_string())?;
+        let mut stmt = self.conn.prepare(
+            "SELECT work_id FROM playlist_work WHERE playlist_id = ?1 ORDER BY rowid DESC",
+        )?;
+        let ids: Vec<i64> = stmt
+            .query_map(params![playlist_id], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<i64>>>()?;
+        let mut works = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(work) = self.get_work(id)? {
+                works.push(work);
+            }
+        }
+        Ok(works)
     }
 
     pub fn remove_playlists(&mut self, playlist_ids: &[i64]) -> Result<usize> {
@@ -914,6 +1035,13 @@ fn map_playlist_row(row: &Row<'_>) -> rusqlite::Result<LocalPlaylist> {
 
 fn today() -> String {
     Local::now().date_naive().to_string()
+}
+
+/// Human-readable id for diagnostics (`RJ123456`, `VJ123456`, `BJ123456`).
+///
+/// Falls back to the raw number so messages never fail on an unknown range.
+fn display_id(id: i64) -> String {
+    id_to_source_name(id).unwrap_or_else(|_| id.to_string())
 }
 
 #[cfg(test)]
@@ -1126,6 +1254,36 @@ mod tests {
     }
 
     #[test]
+    fn lists_works_with_unknown_size() {
+        let mut db = Database::open_in_memory().expect("open");
+        let measured = db
+            .upsert_work(
+                &work("RJ100012", 12),
+                TagStrategy::CommonOnly,
+                &BTreeSet::new(),
+            )
+            .expect("upsert");
+        let legacy = db
+            .upsert_work(
+                &work("RJ100013", 13),
+                TagStrategy::CommonOnly,
+                &BTreeSet::new(),
+            )
+            .expect("upsert");
+        assert_eq!(
+            db.works_with_unknown_size().expect("list").len(),
+            2,
+            "freshly inserted works start without a size"
+        );
+        db.set_total_size(measured.local_id, 4096).expect("size");
+        assert_eq!(
+            db.works_with_unknown_size().expect("list"),
+            vec![legacy.local_id],
+            "only the work still at zero should be reported"
+        );
+    }
+
+    #[test]
     fn upgrade_adds_total_size_column() {
         let conn = Connection::open_in_memory().expect("open");
         conn.execute_batch(
@@ -1254,5 +1412,28 @@ mod tests {
         let stored = db.get_work(outcome.local_id).expect("get").expect("some");
         assert!(stored.held);
         assert!(stored.notes.contains("check later"));
+        assert!(db.clear_held(outcome.local_id, None).expect("clear"));
+        assert!(!db.clear_held(outcome.local_id, None).expect("clear again"));
+        let stored = db.get_work(outcome.local_id).expect("get").expect("some");
+        assert!(!stored.held);
+    }
+
+    #[test]
+    fn forget_removes_every_reference() {
+        let mut db = Database::open_in_memory().expect("open");
+        let outcome = db
+            .upsert_work(
+                &work("RJ100009", 9),
+                TagStrategy::CommonOnly,
+                &BTreeSet::new(),
+            )
+            .expect("upsert");
+        let playlist = db.create_playlist("tmp", "", 0).expect("create");
+        db.add_playlist_works(playlist.id, &[outcome.local_id])
+            .expect("add");
+        assert!(db.forget_work(outcome.local_id).expect("forget"));
+        assert!(db.get_work(outcome.local_id).expect("get").is_none());
+        assert!(db.playlist_works(playlist.id).expect("works").is_empty());
+        assert!(!db.forget_work(outcome.local_id).expect("forget again"));
     }
 }

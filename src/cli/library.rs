@@ -7,6 +7,7 @@ use clap::{Args, Subcommand};
 use xxhash_rust::xxh3::Xxh3;
 
 use crate::cli::context::AppContext;
+use crate::cli::label;
 use crate::service::download::{FileDownloader, Overwrite};
 use crate::storage::db::StoredWork;
 use crate::storage::files::{Location, format_bytes};
@@ -41,7 +42,7 @@ pub enum LibraryCommand {
     /// Print the resolved path of a work, optionally opening it.
     Which {
         /// Work id to locate.
-        #[arg(value_name = "ID")]
+        #[arg(value_name = "ID", value_parser = crate::cli::work_id)]
         id: i64,
         /// Open the containing directory in the file manager.
         #[arg(long)]
@@ -49,8 +50,8 @@ pub enum LibraryCommand {
     },
     /// Move downloaded works from the download directory into storage.
     Store {
-        /// Work ids to store; accepts RJ ids and remote ids.
-        #[arg(value_name = "ID", required = true)]
+        /// Work ids to store; accepts RJ/VJ/BJ codes and remote ids.
+        #[arg(value_name = "ID", required = true, value_parser = crate::cli::work_id)]
         ids: Vec<i64>,
         /// Replace files that already exist in storage.
         #[arg(long)]
@@ -58,14 +59,14 @@ pub enum LibraryCommand {
     },
     /// Reconcile on-disk works with the database state.
     Check {
-        /// Work ids to check; accepts RJ ids and remote ids.
-        #[arg(value_name = "ID", required = true)]
+        /// Work ids to check; accepts RJ/VJ/BJ codes and remote ids.
+        #[arg(value_name = "ID", required = true, value_parser = crate::cli::work_id)]
         ids: Vec<i64>,
     },
     /// Verify stored files against the server's xxh128 digests.
     Verify {
         /// Work ids to verify.
-        #[arg(value_name = "ID")]
+        #[arg(value_name = "ID", value_parser = crate::cli::work_id)]
         ids: Vec<i64>,
         /// Skip hashing; only report missing files.
         #[arg(long)]
@@ -77,13 +78,13 @@ pub enum LibraryCommand {
     /// Compare local files with the recorded remote file list.
     Diff {
         /// Work id to inspect.
-        #[arg(value_name = "ID")]
+        #[arg(value_name = "ID", value_parser = crate::cli::work_id)]
         id: i64,
     },
     /// Re-download files that are missing from a work directory.
     Recover {
         /// Work id to repair.
-        #[arg(value_name = "ID")]
+        #[arg(value_name = "ID", value_parser = crate::cli::work_id)]
         id: i64,
         /// Only recover paths matching this regular expression.
         #[arg(long, value_name = "REGEX")]
@@ -103,11 +104,29 @@ pub enum LibraryCommand {
     /// Mark a work as held and store an optional note.
     Hold {
         /// Work id to hold.
-        #[arg(value_name = "ID")]
+        #[arg(value_name = "ID", value_parser = crate::cli::work_id)]
         id: i64,
         /// Reason or note to save with the hold.
         #[arg(short, long, value_name = "TEXT")]
         comment: Option<String>,
+        /// Clear the hold flag instead of setting it.
+        #[arg(long)]
+        clear: bool,
+    },
+    /// Delete a work from the library: database rows and, with `--files`, disk.
+    Remove {
+        /// Work ids to delete.
+        #[arg(value_name = "ID", required = true, value_parser = crate::cli::work_id)]
+        ids: Vec<i64>,
+        /// Also delete the work's files from the download and storage directories.
+        #[arg(long)]
+        files: bool,
+        /// Delete files from the storage directory only.
+        #[arg(long, conflicts_with = "files")]
+        storage_only: bool,
+        /// Print what would be deleted without changing anything.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Manage symlinks in the configured view directory.
     View {
@@ -123,7 +142,7 @@ pub enum ViewCommand {
     /// Remove a single work's symlink.
     Remove {
         /// Work id whose link should be removed.
-        #[arg(value_name = "ID")]
+        #[arg(value_name = "ID", value_parser = crate::cli::work_id)]
         id: i64,
     },
 }
@@ -149,7 +168,15 @@ pub async fn run(ctx: &AppContext, args: LibraryArgs) -> Result<()> {
         } => recover(ctx, id, regex.as_deref(), ignore_filter).await,
         LibraryCommand::Stats => stats(ctx).await,
         LibraryCommand::Prune { apply } => prune(ctx, apply),
-        LibraryCommand::Hold { id, comment } => hold(ctx, id, comment.as_deref()).await,
+        LibraryCommand::Hold { id, comment, clear } => {
+            hold(ctx, id, comment.as_deref(), clear).await
+        }
+        LibraryCommand::Remove {
+            ids,
+            files,
+            storage_only,
+            dry_run,
+        } => remove(ctx, ids, files, storage_only, dry_run).await,
         LibraryCommand::View { command } => view(ctx, command).await,
     }
 }
@@ -162,27 +189,40 @@ async fn list(
     limit: u32,
     show_size: bool,
 ) -> Result<()> {
+    let keyword = keyword.map(str::to_lowercase);
     let works = {
         let db = ctx.db.lock().await;
-        db.list_works(limit.max(1), stored, held)?
+        if keyword.is_some() {
+            // A keyword must be applied before the limit, otherwise a match
+            // outside the newest rows would silently disappear. Scan the whole
+            // table in that case and stop once enough rows are printed.
+            let all = db.list_works(u32::MAX, stored, held)?;
+            let mut matched = Vec::new();
+            for work in all {
+                if matches(&work, keyword.as_deref().unwrap_or_default()) {
+                    matched.push(work);
+                    if matched.len() >= limit.max(1) as usize {
+                        break;
+                    }
+                }
+            }
+            matched
+        } else {
+            db.list_works(limit.max(1), stored, held)?
+        }
     };
-    let keyword = keyword.map(str::to_lowercase);
     let mut printed = 0usize;
     for work in works {
-        if let Some(keyword) = &keyword
-            && !matches(&work, keyword)
-        {
-            continue;
-        }
         let flags = format!(
             "{}{}",
             if work.stored { "S" } else { "-" },
             if work.held { "H" } else { "-" }
         );
+        let name = label(work.id);
         if show_size {
             println!(
-                "RJ{:<7} ★{:<2} {:<3} {:<9} {}  [{}]",
-                work.id,
+                "{:<10} ★{:<2} {:<3} {:<9} {}  [{}]",
+                name,
                 work.star,
                 flags,
                 format_bytes(work.total_size.max(0) as u64),
@@ -191,14 +231,16 @@ async fn list(
             );
         } else {
             println!(
-                "RJ{:<7} ★{:<2} {:<3} {}  [{}]",
-                work.id, work.star, flags, work.title, work.circle_name
+                "{:<10} ★{:<2} {:<3} {}  [{}]",
+                name, work.star, flags, work.title, work.circle_name
             );
         }
         printed += 1;
     }
     if printed == 0 {
         println!("no matching works");
+    } else if printed == limit.max(1) as usize {
+        println!("\nshowing the newest {printed} work(s); raise --limit to see more");
     }
     Ok(())
 }
@@ -228,7 +270,7 @@ async fn which(ctx: &AppContext, id: i64, show: bool) -> Result<()> {
     let local_id = ctx.resolve_local(id).await?;
     let exists = ctx.files.exists(local_id)?;
     let Some(location) = ctx.files.locate(local_id, Location::Storage)? else {
-        anyhow::bail!("RJ{local_id} is not present in download or storage");
+        anyhow::bail!("{} is not present in download or storage", label(local_id));
     };
     let path = ctx.files.work_path(local_id, location)?;
     println!("{} ({})", path.display(), exists.describe());
@@ -241,10 +283,11 @@ async fn which(ctx: &AppContext, id: i64, show: bool) -> Result<()> {
 async fn store(ctx: &AppContext, ids: Vec<i64>, replace: bool) -> Result<()> {
     for id in ids {
         let local_id = ctx.resolve_local(id).await?;
+        let name = label(local_id);
         match ctx.files.store(local_id, replace) {
-            Ok(0) => println!("RJ{local_id}: nothing to store"),
+            Ok(0) => println!("{name}: nothing to store"),
             Ok(count) => {
-                println!("RJ{local_id}: stored {count} file(s)");
+                println!("{name}: stored {count} file(s)");
                 {
                     let mut db = ctx.db.lock().await;
                     db.set_stored(local_id, true)?;
@@ -253,7 +296,7 @@ async fn store(ctx: &AppContext, ids: Vec<i64>, replace: bool) -> Result<()> {
                     let _ = ctx.files.refresh_view();
                 }
             }
-            Err(err) => eprintln!("RJ{local_id}: {err}"),
+            Err(err) => eprintln!("{name}: {err}"),
         }
     }
     Ok(())
@@ -269,31 +312,33 @@ async fn check(ctx: &AppContext, ids: Vec<i64>) -> Result<()> {
             db.find_work(local_id)?
         };
         let Some(work) = work else {
-            println!("RJ{local_id}: not in the database; run `asmrone dl get RJ{local_id}`");
+            let name = label(local_id);
+            println!("{name}: not in the database; run `asmrone dl get {name}`");
             continue;
         };
+        let name = label(local_id);
         let exists = ctx.files.exists(local_id)?;
         match (exists.download, exists.storage, work.stored) {
             (false, false, _) => {
-                println!("RJ{local_id}: missing on disk; needs download");
+                println!("{name}: missing on disk; needs download");
                 missing.push(local_id);
             }
             (true, _, true) => {
                 let moved = ctx.files.store(local_id, false)?;
-                println!("RJ{local_id}: moved {moved} file(s) into storage");
+                println!("{name}: moved {moved} file(s) into storage");
             }
             (_, true, false) => {
                 let mut db = ctx.db.lock().await;
                 db.set_stored(local_id, true)?;
-                println!("RJ{local_id}: marked as stored");
+                println!("{name}: marked as stored");
             }
-            _ => println!("RJ{local_id}: nothing to update"),
+            _ => println!("{name}: nothing to update"),
         }
     }
     if !missing.is_empty() {
         let list = missing
             .iter()
-            .map(|id| format!("RJ{id}"))
+            .map(|id| label(*id))
             .collect::<Vec<_>>()
             .join(" ");
         println!("download these with: asmrone dl get {list}");
@@ -322,11 +367,15 @@ async fn verify(ctx: &AppContext, ids: Vec<i64>, offline: bool, all: bool) -> Re
         }
     }
     if failures.is_empty() {
-        println!("all verified files match the server");
+        if offline {
+            println!("all listed files are present; no hashes were checked (--offline)");
+        } else {
+            println!("all verified files match the server");
+        }
     } else {
         let list = failures
             .iter()
-            .map(|id| format!("RJ{id}"))
+            .map(|id| label(*id))
             .collect::<Vec<_>>()
             .join(" ");
         println!("verification failed for: {list}");
@@ -337,16 +386,17 @@ async fn verify(ctx: &AppContext, ids: Vec<i64>, offline: bool, all: bool) -> Re
 
 /// Verify a single work; returns `true` when every checked file is sound.
 async fn verify_one(ctx: &AppContext, local_id: i64, offline: bool) -> Result<bool> {
+    let name = label(local_id);
     let records = {
         let db = ctx.db.lock().await;
         db.load_recovery(local_id)?
     };
     let Some(records) = records else {
-        println!("RJ{local_id}: no recovery records; run `asmrone dl update RJ{local_id}`");
+        println!("{name}: no recovery records; run `asmrone dl update {name}`");
         return Ok(false);
     };
     let Some(location) = ctx.files.locate(local_id, Location::Storage)? else {
-        println!("RJ{local_id}: not present on disk");
+        println!("{name}: not present on disk");
         return Ok(false);
     };
     let work_dir = ctx.files.work_path(local_id, location)?;
@@ -374,23 +424,20 @@ async fn verify_one(ctx: &AppContext, local_id: i64, offline: bool) -> Result<bo
     }
 
     if !missing.is_empty() {
-        println!("RJ{local_id}: {} missing file(s):", missing.len());
+        println!("{name}: {} missing file(s):", missing.len());
         for path in &missing {
             println!("  {path}");
         }
     }
     if !bad.is_empty() {
-        println!(
-            "RJ{local_id}: {} file(s) failed hash verification:",
-            bad.len()
-        );
+        println!("{name}: {} file(s) failed hash verification:", bad.len());
         for path in &bad {
             println!("  {path}");
         }
     }
     let ok = missing.is_empty() && bad.is_empty();
     if ok {
-        println!("RJ{local_id}: ok ({checked} file(s) hashed)");
+        println!("{name}: ok ({checked} file(s) hashed)");
     }
     Ok(ok)
 }
@@ -415,13 +462,12 @@ fn hash_file(path: &Path) -> Result<String> {
 
 async fn diff(ctx: &AppContext, id: i64) -> Result<()> {
     let local_id = ctx.resolve_local(id).await?;
+    let name = label(local_id);
     let records = {
         let db = ctx.db.lock().await;
         db.load_recovery(local_id)?
     }
-    .with_context(|| {
-        format!("no recovery records for RJ{local_id}; run `asmrone dl update RJ{local_id}`")
-    })?;
+    .with_context(|| format!("no recovery records for {name}; run `asmrone dl update {name}`"))?;
 
     let local: BTreeSet<PathBuf> = match ctx.files.locate(local_id, Location::Download)? {
         Some(location) => {
@@ -441,7 +487,7 @@ async fn diff(ctx: &AppContext, id: i64) -> Result<()> {
         .map(|record| PathBuf::from(&record.path))
         .collect();
 
-    println!("RJ{local_id}");
+    println!("{name}");
     let missing = should.difference(&local).collect::<Vec<_>>();
     if !missing.is_empty() {
         println!("  missing ({}):", missing.len());
@@ -477,13 +523,12 @@ async fn recover(
     ignore_filter: bool,
 ) -> Result<()> {
     let local_id = ctx.resolve_local(id).await?;
+    let name = label(local_id);
     let records = {
         let db = ctx.db.lock().await;
         db.load_recovery(local_id)?
     }
-    .with_context(|| {
-        format!("no recovery records for RJ{local_id}; run `asmrone dl update RJ{local_id}`")
-    })?;
+    .with_context(|| format!("no recovery records for {name}; run `asmrone dl update {name}`"))?;
     let work_dir = ctx.files.work_path(local_id, Location::Download)?;
     let pattern = regex
         .map(regex::Regex::new)
@@ -507,7 +552,7 @@ async fn recover(
         targets.push((record.url.clone(), path));
     }
     if targets.is_empty() {
-        println!("RJ{local_id}: nothing to recover");
+        println!("{name}: nothing to recover");
         return Ok(());
     }
 
@@ -523,11 +568,14 @@ async fn recover(
             }
         }
     }
-    println!("RJ{local_id}: recovered {recovered}, failed {failed}");
+    println!("{name}: recovered {recovered}, failed {failed}");
     Ok(())
 }
 
 async fn stats(ctx: &AppContext) -> Result<()> {
+    if ctx.config.max_storage_bytes > 0 {
+        crate::service::sync_download::backfill_work_sizes(&ctx.files, &ctx.db).await?;
+    }
     let (works, recorded) = {
         let db = ctx.db.lock().await;
         let works = db.list_works(u32::MAX, false, false)?;
@@ -627,16 +675,97 @@ fn scan_prunable(
     Ok(())
 }
 
-async fn hold(ctx: &AppContext, id: i64, comment: Option<&str>) -> Result<()> {
+async fn hold(ctx: &AppContext, id: i64, comment: Option<&str>, clear: bool) -> Result<()> {
     let local_id = ctx.resolve_local(id).await?;
+    let name = label(local_id);
+    if clear {
+        let was_held = {
+            let mut db = ctx.db.lock().await;
+            db.clear_held(local_id, comment)?
+        };
+        if was_held {
+            println!("{name}: hold cleared");
+        } else {
+            println!("{name}: was not held");
+        }
+        return Ok(());
+    }
     let already = {
         let mut db = ctx.db.lock().await;
         db.set_held(local_id, comment)?
     };
     if already {
-        println!("RJ{local_id}: already held");
+        println!("{name}: already held");
     } else {
-        println!("RJ{local_id}: held");
+        println!("{name}: held");
+    }
+    Ok(())
+}
+
+/// Delete works from the library.
+///
+/// Database rows are always removed; `--files` also deletes the work
+/// directories, which is the only way to reclaim space from the CLI.
+async fn remove(
+    ctx: &AppContext,
+    ids: Vec<i64>,
+    files: bool,
+    storage_only: bool,
+    dry_run: bool,
+) -> Result<()> {
+    let mut failures = 0usize;
+    for id in ids {
+        let local_id = match ctx.resolve_local(id).await {
+            Ok(local_id) => local_id,
+            Err(err) => {
+                eprintln!("{}: {err}", label(id));
+                failures += 1;
+                continue;
+            }
+        };
+        let name = label(local_id);
+        if dry_run {
+            let exists = ctx.files.exists(local_id)?;
+            println!(
+                "{name}: would remove database rows{} ({})",
+                if files || storage_only {
+                    " and files"
+                } else {
+                    ""
+                },
+                exists.describe()
+            );
+            continue;
+        }
+        if files || storage_only {
+            let locations: &[Location] = if storage_only {
+                &[Location::Storage]
+            } else {
+                &[Location::Download, Location::Storage]
+            };
+            for location in locations {
+                match ctx.files.remove_work(local_id, *location) {
+                    Ok(true) => println!("{name}: deleted {} copy", location.as_str()),
+                    Ok(false) => {}
+                    Err(err) => {
+                        eprintln!("{name}: failed to delete {} copy: {err}", location.as_str());
+                        failures += 1;
+                    }
+                }
+            }
+        }
+        let forgotten = {
+            let mut db = ctx.db.lock().await;
+            db.forget_work(local_id)?
+        };
+        if forgotten {
+            println!("{name}: removed from the database");
+        } else {
+            println!("{name}: was not in the database");
+        }
+    }
+    if failures > 0 {
+        anyhow::bail!("{failures} work(s) could not be fully removed");
     }
     Ok(())
 }
@@ -649,10 +778,11 @@ async fn view(ctx: &AppContext, command: ViewCommand) -> Result<()> {
         },
         ViewCommand::Remove { id } => {
             let local_id = ctx.resolve_local(id).await?;
+            let name = label(local_id);
             if ctx.files.remove_view_link(local_id)? {
-                println!("RJ{local_id}: view link removed");
+                println!("{name}: view link removed");
             } else {
-                println!("RJ{local_id}: no view link to remove");
+                println!("{name}: no view link to remove");
             }
         }
     }

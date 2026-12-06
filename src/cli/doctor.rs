@@ -69,6 +69,7 @@ pub async fn run(ctx: &AppContext, args: DoctorArgs) -> Result<()> {
     }
 
     if ctx.config.max_storage_bytes > 0 {
+        crate::service::sync_download::backfill_work_sizes(&ctx.files, &ctx.db).await?;
         let used = ctx.files.directory_size(ctx.files.storage_dir())?;
         let budget = ctx.config.max_storage_bytes;
         let within = used <= budget;

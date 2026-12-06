@@ -222,6 +222,13 @@ pub struct Config {
     pub api_max_concurrent_requests: u32,
     #[serde(default = "default_rps")]
     pub api_max_requests_per_second: u32,
+    /// How many files may transfer at once.
+    ///
+    /// Kept separate from `api_max_concurrent_requests`, which limits JSON API
+    /// calls: a library scan should not be slowed down by, nor saturate, the
+    /// same budget as file transfers.
+    #[serde(default = "default_download_concurrency")]
+    pub download_concurrency: u32,
     pub download_path: PathBuf,
     pub storage_path: PathBuf,
     #[serde(default)]
@@ -264,6 +271,10 @@ fn default_concurrency() -> u32 {
 
 fn default_rps() -> u32 {
     3
+}
+
+fn default_download_concurrency() -> u32 {
+    4
 }
 
 fn default_tagger() -> String {
@@ -410,6 +421,8 @@ proxy = ""
 api_channel = "{api}"
 api_max_concurrent_requests = 3
 api_max_requests_per_second = 3
+# How many files may transfer in parallel, independent of the API limits above.
+download_concurrency = 4
 
 # Where downloaded works are written.
 download_path = "{download}"
@@ -475,6 +488,7 @@ playlist = false
             api_channel: Some(DEFAULT_API_CHANNEL.to_string()),
             api_max_concurrent_requests: 3,
             api_max_requests_per_second: 3,
+            download_concurrency: 4,
             download_path: paths.download_dir(),
             storage_path: paths.storage_dir(),
             view_path: None,
@@ -578,6 +592,7 @@ mod tests {
             api_channel: None,
             api_max_concurrent_requests: 3,
             api_max_requests_per_second: 3,
+            download_concurrency: 4,
             download_path: PathBuf::from("~/Downloads/asmr"),
             storage_path: PathBuf::from("~/Music/asmr"),
             view_path: None,

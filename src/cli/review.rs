@@ -8,8 +8,8 @@ use crate::service::sync::{ReviewField, SyncService};
 
 #[derive(Debug, Args)]
 pub struct ReviewArgs {
-    /// Work id to review; accepts both RJ ids and remote ids.
-    #[arg(value_name = "ID")]
+    /// Work id to review; accepts RJ/VJ/BJ codes and remote ids.
+    #[arg(value_name = "ID", value_parser = crate::cli::work_id)]
     pub id: i64,
 
     /// Star rating from 0 to 5.
@@ -41,6 +41,37 @@ pub async fn run(ctx: &AppContext, args: ReviewArgs) -> Result<()> {
     };
 
     if !args.push_only {
+        let stored = {
+            let db = ctx.db.lock().await;
+            db.get_work(local_id)?.is_some()
+        };
+        if !stored {
+            // Reviewing a work that was never downloaded is a normal asmr.one
+            // action. Without a local row there is nothing to save, so push the
+            // values straight to the cloud and say so instead of refusing.
+            if !args.push && !args.push_only {
+                anyhow::bail!(
+                    "work {} is not in the local library; \
+                     pass --push to review it on the cloud, or download it first",
+                    crate::cli::label(local_id)
+                );
+            }
+            let changes = ReviewChanges {
+                rating: args.star,
+                review_text: args.comment.clone(),
+                progress: progress.flatten().map(|p| p.as_str().to_string()),
+            };
+            if changes == ReviewChanges::default() {
+                anyhow::bail!("nothing to push; pass --star, --comment, or --progress");
+            }
+            let service = ctx.sync_service();
+            let message = service.push_review(local_id, changes).await?;
+            println!(
+                "{}: cloud response: {message} (not stored locally)",
+                crate::cli::label(local_id)
+            );
+            return Ok(());
+        }
         {
             let mut db = ctx.db.lock().await;
             db.set_review(
@@ -51,7 +82,7 @@ pub async fn run(ctx: &AppContext, args: ReviewArgs) -> Result<()> {
                 false,
             )?;
         }
-        println!("RJ{local_id}: review saved locally");
+        println!("{}: review saved locally", crate::cli::label(local_id));
     }
 
     if args.push || args.push_only {
@@ -61,14 +92,14 @@ pub async fn run(ctx: &AppContext, args: ReviewArgs) -> Result<()> {
         }
         let changes = {
             let db = ctx.db.lock().await;
-            let work = db
-                .get_work(local_id)?
-                .with_context(|| format!("work {local_id} is not stored locally"))?;
+            let work = db.get_work(local_id)?.with_context(|| {
+                format!("work {} is not stored locally", crate::cli::label(local_id))
+            })?;
             SyncService::review_changes(&work, &fields)
         };
         let service = ctx.sync_service();
         let message = service.push_review(local_id, changes).await?;
-        println!("RJ{local_id}: cloud response: {message}");
+        println!("{}: cloud response: {message}", crate::cli::label(local_id));
     }
     Ok(())
 }

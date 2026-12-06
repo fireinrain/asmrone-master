@@ -15,8 +15,8 @@ use crate::service::tracks::{TrackFile, flatten_tracks, select_downloadable};
 
 #[derive(Debug, Args)]
 pub struct PlayerArgs {
-    /// Work id to play; accepts both RJ ids and remote ids.
-    #[arg(value_name = "ID")]
+    /// Work id to play; accepts RJ/VJ/BJ codes and remote ids.
+    #[arg(value_name = "ID", value_parser = crate::cli::work_id)]
     pub id: Option<i64>,
 
     /// Play audio files from this directory instead of a stored work.
@@ -118,7 +118,7 @@ async fn resolve_source(ctx: &AppContext, args: &PlayerArgs) -> Result<Source> {
     let remote_id = remote_id_for(ctx, id).await?;
     let info = ctx.api.work(remote_id).await?;
     let work_title = if info.title.is_empty() {
-        format!("RJ{remote_id}")
+        crate::cli::label(remote_id)
     } else {
         info.title.clone()
     };

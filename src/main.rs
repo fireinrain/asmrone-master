@@ -46,6 +46,7 @@ fn run(cli: Cli) -> Result<()> {
 
 async fn dispatch(ctx: &cli::context::AppContext, command: Command) -> Result<()> {
     match command {
+        Command::Browse(args) => cli::browse::run(ctx, args).await,
         Command::Dl(args) => cli::dl::run(ctx, args).await,
         Command::Info(args) => cli::info::run(ctx, args).await,
         Command::Library(args) => cli::library::run(ctx, args).await,

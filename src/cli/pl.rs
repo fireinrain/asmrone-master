@@ -35,7 +35,7 @@ pub enum PlCommand {
         #[arg(long)]
         push: bool,
         /// Work ids to add right away.
-        #[arg(long, value_name = "ID", value_delimiter = ',')]
+        #[arg(long, value_name = "ID", value_delimiter = ',', value_parser = crate::cli::work_id)]
         works: Vec<i64>,
     },
     /// Add works to a playlist.
@@ -44,17 +44,47 @@ pub enum PlCommand {
         #[arg(value_name = "PLAYLIST")]
         playlist: String,
         /// Work ids to add.
-        #[arg(value_name = "ID", value_delimiter = ',', required = true)]
+        #[arg(value_name = "ID", value_delimiter = ',', required = true, value_parser = crate::cli::work_id)]
         works: Vec<i64>,
         /// Also add them to the matching cloud playlist.
         #[arg(long)]
         push: bool,
     },
-    /// Remove playlists by numeric id.
+    /// Remove playlists by numeric id, locally and optionally on the cloud.
     Remove {
-        /// Local playlist ids to remove.
+        /// Playlist ids to remove.
         #[arg(value_name = "ID", value_delimiter = ',', required = true)]
         ids: Vec<i64>,
+        /// Also delete the matching cloud playlist.
+        #[arg(long)]
+        cloud: bool,
+    },
+    /// Show the works inside a playlist.
+    Works {
+        /// Playlist id or name.
+        #[arg(value_name = "PLAYLIST")]
+        playlist: String,
+        /// Read the playlist from the cloud instead of the local database.
+        #[arg(long)]
+        cloud: bool,
+        /// Cloud page to fetch (ignored for local playlists).
+        #[arg(long, default_value_t = 1)]
+        page: u32,
+        /// Cloud page size (ignored for local playlists).
+        #[arg(long, default_value_t = 20)]
+        page_size: u32,
+    },
+    /// Remove works from a playlist.
+    Drop {
+        /// Playlist id or name.
+        #[arg(value_name = "PLAYLIST")]
+        playlist: String,
+        /// Work ids to remove.
+        #[arg(value_name = "ID", value_delimiter = ',', required = true, value_parser = crate::cli::work_id)]
+        works: Vec<i64>,
+        /// Also remove them from the matching cloud playlist.
+        #[arg(long)]
+        push: bool,
     },
 }
 
@@ -73,8 +103,32 @@ pub async fn run(ctx: &AppContext, args: PlArgs) -> Result<()> {
             works,
             push,
         } => add(ctx, playlist, works, push).await,
-        PlCommand::Remove { ids } => remove(ctx, ids).await,
+        PlCommand::Remove { ids, cloud } => remove(ctx, ids, cloud).await,
+        PlCommand::Works {
+            playlist,
+            cloud,
+            page,
+            page_size,
+        } => works(ctx, playlist, cloud, page, page_size).await,
+        PlCommand::Drop {
+            playlist,
+            works,
+            push,
+        } => drop_works(ctx, playlist, works, push).await,
     }
+}
+
+/// Translate a friendly playlist alias into its cloud id.
+///
+/// `[playlist_aliases]` maps names like `liked` to the server's system
+/// playlist ids, so users can type the short name anywhere a playlist is
+/// accepted instead of memorising opaque ids.
+fn alias(ctx: &AppContext, identifier: &str) -> String {
+    ctx.config
+        .playlist_aliases
+        .get(identifier)
+        .cloned()
+        .unwrap_or_else(|| identifier.to_string())
 }
 
 async fn list(ctx: &AppContext, cloud_only: bool, local_only: bool) -> Result<()> {
@@ -151,8 +205,26 @@ async fn add(ctx: &AppContext, identifier: String, works: Vec<i64>, push: bool) 
 
 async fn add_local(ctx: &AppContext, playlist_id: i64, works: Vec<i64>) -> Result<()> {
     let mut local_ids = Vec::with_capacity(works.len());
+    let mut missing = Vec::new();
     for id in works {
-        local_ids.push(ctx.resolve_local(id).await?);
+        match ctx.resolve_local(id).await {
+            Ok(local_id) => local_ids.push(local_id),
+            // Playlists may reference works that were never downloaded; the
+            // caller is expected to register them first, so collect them and
+            // report a single actionable message instead of failing mid-way.
+            Err(_) => missing.push(id),
+        }
+    }
+    if !missing.is_empty() {
+        let list = missing
+            .iter()
+            .map(|id| crate::cli::label(*id))
+            .collect::<Vec<_>>()
+            .join(" ");
+        anyhow::bail!(
+            "these works are not in the local library: {list}\n\
+             run `asmrone dl get {list}` or `asmrone info {list}` first"
+        );
     }
     let added = {
         let mut db = ctx.db.lock().await;
@@ -162,11 +234,124 @@ async fn add_local(ctx: &AppContext, playlist_id: i64, works: Vec<i64>) -> Resul
     Ok(())
 }
 
-async fn remove(ctx: &AppContext, ids: Vec<i64>) -> Result<()> {
+async fn remove(ctx: &AppContext, ids: Vec<i64>, cloud: bool) -> Result<()> {
+    if cloud {
+        for &id in &ids {
+            let remote = {
+                let db = ctx.db.lock().await;
+                db.get_playlist(&id.to_string())?.remote_id
+            };
+            let Some(remote) = remote else {
+                println!("playlist {id}: no cloud id, skipping");
+                continue;
+            };
+            ctx.api.delete_playlist(&remote).await?;
+            println!("cloud playlist {remote}: deleted");
+        }
+    }
     let removed = {
         let mut db = ctx.db.lock().await;
         db.remove_playlists(&ids)?
     };
     println!("removed {removed} local playlist(s)");
+    Ok(())
+}
+
+async fn works(
+    ctx: &AppContext,
+    identifier: String,
+    cloud: bool,
+    page: u32,
+    page_size: u32,
+) -> Result<()> {
+    if cloud {
+        let resolved = alias(ctx, &identifier);
+        let remote = if resolved != identifier {
+            Some(resolved)
+        } else {
+            let db = ctx.db.lock().await;
+            db.get_playlist(&identifier).ok().and_then(|p| p.remote_id)
+        };
+        let Some(remote) = remote else {
+            anyhow::bail!(
+                "playlist `{identifier}` has no cloud id; use its cloud id directly \
+                 or add an entry under [playlist_aliases]"
+            );
+        };
+        let page = ctx.api.playlist_works(&remote, page, page_size).await?;
+        let rows: Vec<crate::cli::browse::WorkRow> = page
+            .works
+            .iter()
+            .filter_map(crate::cli::browse::WorkRow::from_value)
+            .collect();
+        crate::cli::browse::print_rows(&rows);
+        println!("\n{} work(s) in total", page.total_count);
+        return Ok(());
+    }
+    let playlist = {
+        let db = ctx.db.lock().await;
+        db.get_playlist(&identifier).map_err(|err| {
+            if ctx.config.playlist_aliases.contains_key(&identifier) {
+                anyhow::anyhow!("`{identifier}` is a cloud playlist alias; add --cloud to read it")
+            } else {
+                err.into()
+            }
+        })?
+    };
+    let works = {
+        let db = ctx.db.lock().await;
+        db.playlist_works(playlist.id)?
+    };
+    println!("{} ({}, {} works)", playlist.name, playlist.id, works.len());
+    for work in works {
+        let label =
+            crate::domain::id::id_to_source_name(work.id).unwrap_or_else(|_| work.id.to_string());
+        println!(
+            "{:<10} {:>6}  {}{}",
+            label,
+            work.total_size,
+            if work.title.is_empty() {
+                work.remote_id
+                    .map(|id| format!("#{id}"))
+                    .unwrap_or_else(|| work.id.to_string())
+            } else {
+                work.title.clone()
+            },
+            if work.stored { "  [stored]" } else { "" }
+        );
+    }
+    Ok(())
+}
+
+async fn drop_works(
+    ctx: &AppContext,
+    identifier: String,
+    works: Vec<i64>,
+    push: bool,
+) -> Result<()> {
+    let playlist = {
+        let db = ctx.db.lock().await;
+        db.get_playlist(&identifier)?
+    };
+    let mut local_ids = Vec::with_capacity(works.len());
+    for id in works {
+        local_ids.push(ctx.resolve_local(id).await?);
+    }
+    let removed = {
+        let mut db = ctx.db.lock().await;
+        db.remove_playlist_works(playlist.id, &local_ids)?
+    };
+    println!("local playlist {}: removed {removed} work(s)", playlist.id);
+    if push {
+        let remote = playlist
+            .remote_id
+            .as_deref()
+            .context("playlist has no cloud id; create it with `--push` first")?;
+        ctx.api.remove_playlist_works(remote, &local_ids).await?;
+        println!(
+            "cloud playlist {remote}: removed {} work(s)",
+            local_ids.len()
+        );
+    }
     Ok(())
 }

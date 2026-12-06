@@ -69,8 +69,9 @@ impl AppContext {
             return Ok(id);
         }
         let db = self.db.lock().await;
+        let name = crate::cli::label(id);
         db.local_id_for_remote(id)?.with_context(|| {
-            format!("work {id} is not stored locally; run `asmrone dl {id}` first")
+            format!("work {name} is not stored locally; run `asmrone dl {name}` first")
         })
     }
 
@@ -80,6 +81,6 @@ impl AppContext {
             .locate(local_id, crate::storage::files::Location::Storage)?
             .map(|location| self.files.work_path(local_id, location))
             .transpose()?
-            .with_context(|| format!("work {local_id} is not stored on disk"))
+            .with_context(|| format!("work {} is not stored on disk", crate::cli::label(local_id)))
     }
 }

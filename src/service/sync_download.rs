@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tokio::sync::Semaphore;
 
@@ -90,6 +91,7 @@ pub struct Downloader {
     options: DownloadOptions,
     filters: Vec<FilenameFilter>,
     progress: Option<ProgressFn>,
+    sizes_backfilled: AtomicBool,
 }
 
 impl Downloader {
@@ -108,6 +110,7 @@ impl Downloader {
             options,
             filters,
             progress,
+            sizes_backfilled: AtomicBool::new(false),
         }
     }
 
@@ -337,6 +340,23 @@ impl Downloader {
         Ok(report)
     }
 
+    /// Measure works whose recorded size is still unknown.
+    ///
+    /// Works downloaded before schema v2 carry `total_size = 0`, which makes
+    /// the budget believe the library is smaller than it really is. Measuring
+    /// them once per process from the disk keeps the budget honest without
+    /// touching the network. Runs at most once per `Downloader` instance and
+    /// only when a budget is configured.
+    pub async fn backfill_unknown_sizes(&self) -> Result<()> {
+        if self.options.max_storage_bytes == 0 {
+            return Ok(());
+        }
+        if self.sizes_backfilled.swap(true, Ordering::Relaxed) {
+            return Ok(());
+        }
+        backfill_work_sizes(&self.files, &self.db).await.map(|_| ())
+    }
+
     /// Reject a download that would push the library past its budget.
     ///
     /// The check compares the recorded library total (plus this work's
@@ -347,6 +367,7 @@ impl Downloader {
         if self.options.max_storage_bytes == 0 || required == 0 {
             return Ok(None);
         }
+        self.backfill_unknown_sizes().await?;
         let (used, existing) = {
             let db = self.db.lock().await;
             let used = db.total_known_size()?.max(0) as u64;
@@ -532,6 +553,38 @@ impl Downloader {
         }
         Ok(selected)
     }
+}
+
+/// Measure every work whose recorded size is still unknown and persist it.
+///
+/// Works downloaded before schema v2 carry `total_size = 0`, so the library
+/// total understates real disk usage and the budget lets oversized batches
+/// through. Measuring from disk needs no network and only touches rows that
+/// were never filled in. Returns the number of works updated.
+pub async fn backfill_work_sizes(
+    files: &FileManager,
+    db: &Arc<tokio::sync::Mutex<Database>>,
+) -> Result<usize> {
+    let ids = {
+        let db = db.lock().await;
+        db.works_with_unknown_size()?
+    };
+    let mut updated = 0usize;
+    for local_id in ids {
+        let Some(location) = files.locate(local_id, crate::storage::files::Location::Download)?
+        else {
+            continue;
+        };
+        let dir = files.work_path(local_id, location)?;
+        let size = files.directory_size(&dir)?;
+        if size == 0 {
+            continue;
+        }
+        let mut db = db.lock().await;
+        db.set_total_size(local_id, size as i64)?;
+        updated += 1;
+    }
+    Ok(updated)
 }
 
 /// Persist a work's metadata without downloading any files.

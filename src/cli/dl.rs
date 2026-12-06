@@ -7,7 +7,7 @@ use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 
 use crate::cli::context::AppContext;
 use crate::domain::id::is_local_source_id;
-use crate::service::api::{BrowseParams, Order, build_search_query};
+use crate::service::api::{BrowseParams, Order};
 use crate::service::download::Overwrite;
 use crate::service::sync_download::{DownloadOptions, DownloadReport, Downloader};
 use crate::storage::db::TagStrategy;
@@ -21,11 +21,14 @@ pub struct DlArgs {
 }
 
 #[derive(Debug, Subcommand)]
+// Clap command enums are parsed once at startup, so the size difference between
+// variants costs nothing at runtime; boxing would only complicate the parser.
+#[allow(clippy::large_enum_variant)]
 pub enum DlCommand {
     /// Download works by RJ/VJ/BJ id.
     Get {
-        /// Work ids to download; accepts both RJ ids and remote ids.
-        #[arg(value_name = "ID", required = true)]
+        /// Work ids to download; accepts RJ/VJ/BJ codes and remote ids.
+        #[arg(value_name = "ID", required = true, value_parser = crate::cli::work_id)]
         ids: Vec<i64>,
         #[command(flatten)]
         options: DownloadArgs,
@@ -33,43 +36,60 @@ pub enum DlCommand {
     /// Search asmr.one and download the matching works.
     Search {
         /// Keywords to search for; prefix a word with `!` to exclude it.
-        #[arg(value_name = "KEYWORD", required = true)]
+        #[arg(value_name = "KEYWORD")]
         keywords: Vec<String>,
-        /// Result page to fetch.
+        #[command(flatten)]
+        filters: crate::cli::browse::SearchFilters,
+        /// Result page to start from.
         #[arg(long, default_value_t = 1)]
         page: u32,
-        /// How many works to fetch per page.
+        /// How many works to fetch per request.
         #[arg(long, default_value_t = 20)]
         page_size: u32,
-        /// Only download the first N matches.
+        /// Only download the first N matches, following pages as needed.
         #[arg(long, value_name = "N")]
         limit: Option<usize>,
+        /// Sort key: create_date, rating, release, dl_count, price, random.
+        #[arg(long, value_name = "KEY", default_value = "create_date", value_parser = crate::cli::browse::parse_order_public)]
+        sort: Order,
+        /// Sort ascending instead of descending.
+        #[arg(long)]
+        asc: bool,
         #[command(flatten)]
         options: DownloadArgs,
     },
     /// Download the newest works.
     Latest {
-        /// Result page to fetch.
+        /// Result page to start from.
         #[arg(long, default_value_t = 1)]
         page: u32,
-        /// How many works to fetch per page.
+        /// How many works to fetch per request.
         #[arg(long, default_value_t = 20)]
         page_size: u32,
-        /// Only download the first N works.
+        /// Only download the first N works, following pages as needed.
         #[arg(long, value_name = "N")]
         limit: Option<usize>,
+        /// Only pick works that ship subtitles.
+        #[arg(long)]
+        subtitle: bool,
+        /// Sort key: create_date, rating, release, dl_count, price, random.
+        #[arg(long, value_name = "KEY", default_value = "create_date", value_parser = crate::cli::browse::parse_order_public)]
+        sort: Order,
+        /// Sort ascending instead of descending.
+        #[arg(long)]
+        asc: bool,
         #[command(flatten)]
         options: DownloadArgs,
     },
     /// Download the currently popular works.
     Popular {
-        /// Result page to fetch.
+        /// Result page to start from.
         #[arg(long, default_value_t = 1)]
         page: u32,
-        /// How many works to fetch per page.
+        /// How many works to fetch per request.
         #[arg(long, default_value_t = 20)]
         page_size: u32,
-        /// Only download the first N works.
+        /// Only download the first N works, following pages as needed.
         #[arg(long, value_name = "N")]
         limit: Option<usize>,
         #[command(flatten)]
@@ -77,13 +97,13 @@ pub enum DlCommand {
     },
     /// Download the works recommended for this account.
     Rec {
-        /// Result page to fetch.
+        /// Result page to start from.
         #[arg(long, default_value_t = 1)]
         page: u32,
-        /// How many works to fetch per page.
+        /// How many works to fetch per request.
         #[arg(long, default_value_t = 20)]
         page_size: u32,
-        /// Only download the first N works.
+        /// Only download the first N works, following pages as needed.
         #[arg(long, value_name = "N")]
         limit: Option<usize>,
         #[command(flatten)]
@@ -92,7 +112,7 @@ pub enum DlCommand {
     /// Refresh metadata and recovery records without downloading files.
     Update {
         /// Work ids to refresh.
-        #[arg(value_name = "ID", required = true)]
+        #[arg(value_name = "ID", required = true, value_parser = crate::cli::work_id)]
         ids: Vec<i64>,
     },
 }
@@ -125,32 +145,64 @@ pub async fn run(ctx: &AppContext, args: DlArgs) -> Result<()> {
         DlCommand::Get { ids, options } => {
             let mut targets = Vec::with_capacity(ids.len());
             for id in ids {
-                targets.push(to_remote(ctx, id).await?);
+                targets.push(Target {
+                    remote_id: to_remote(ctx, id).await?,
+                    label: None,
+                });
             }
             run_queue(ctx, &options, targets).await
         }
         DlCommand::Search {
             keywords,
+            filters,
             page,
             page_size,
             limit,
+            sort,
+            asc,
             options,
         } => {
-            let query = search_query(&keywords);
-            let params = BrowseParams::new(page, page_size, false, Order::CreateDate, false);
-            let results = ctx.api.search(&query, &params).await?;
-            let targets = collect_targets(results, limit);
-            run_queue(ctx, &options, targets).await
+            let query = filters
+                .to_query(&keywords, &ctx.config.default_tagger)
+                .unwrap_or_default();
+            if query.is_empty() {
+                anyhow::bail!("nothing to search for; pass keywords or at least one filter");
+            }
+            let works = crate::cli::browse::paged(
+                |page| {
+                    let params = BrowseParams::new(page, page_size, false, sort, asc);
+                    let api = ctx.api.clone();
+                    let query = query.clone();
+                    async move { api.search(&query, &params).await }
+                },
+                page,
+                page_size,
+                limit,
+            )
+            .await?;
+            run_queue(ctx, &options, collect_targets(works)).await
         }
         DlCommand::Latest {
             page,
             page_size,
             limit,
+            subtitle,
+            sort,
+            asc,
             options,
         } => {
-            let params = BrowseParams::new(page, page_size, false, Order::CreateDate, false);
-            let results = ctx.api.works(&params).await?;
-            run_queue(ctx, &options, collect_targets(results, limit)).await
+            let works = crate::cli::browse::paged(
+                |page| {
+                    let params = BrowseParams::new(page, page_size, subtitle, sort, asc);
+                    let api = ctx.api.clone();
+                    async move { api.works(&params).await }
+                },
+                page,
+                page_size,
+                limit,
+            )
+            .await?;
+            run_queue(ctx, &options, collect_targets(works)).await
         }
         DlCommand::Popular {
             page,
@@ -158,21 +210,55 @@ pub async fn run(ctx: &AppContext, args: DlArgs) -> Result<()> {
             limit,
             options,
         } => {
-            let params = BrowseParams::new(page, page_size, false, Order::CreateDate, false);
-            let results = ctx.api.popular(page).await?;
-            let _ = params;
-            run_queue(ctx, &options, collect_targets(results, limit)).await
+            let works = crate::cli::browse::paged(
+                |page| {
+                    let api = ctx.api.clone();
+                    async move { api.popular(page).await }
+                },
+                page,
+                page_size,
+                limit,
+            )
+            .await?;
+            run_queue(ctx, &options, collect_targets(works)).await
         }
         DlCommand::Rec {
             page,
+            page_size,
             limit,
             options,
-            ..
         } => {
-            let results = ctx.api.recommend(page).await?;
-            run_queue(ctx, &options, collect_targets(results, limit)).await
+            let works = crate::cli::browse::paged(
+                |page| {
+                    let api = ctx.api.clone();
+                    async move { api.recommend(page).await }
+                },
+                page,
+                page_size,
+                limit,
+            )
+            .await?;
+            run_queue(ctx, &options, collect_targets(works)).await
         }
         DlCommand::Update { ids } => update(ctx, ids).await,
+    }
+}
+
+/// One queued work: the remote id plus a human label from the listing that
+/// produced it, so progress lines can show a title instead of a bare number.
+#[derive(Debug, Clone)]
+pub struct Target {
+    pub remote_id: i64,
+    pub label: Option<String>,
+}
+
+impl Target {
+    /// A short `RJxxxx  title [circle]` description when a listing provided one.
+    fn describe(&self, fallback: &str) -> String {
+        match &self.label {
+            Some(label) if !label.is_empty() => format!("{fallback}  {label}"),
+            _ => fallback.to_string(),
+        }
     }
 }
 
@@ -196,10 +282,11 @@ async fn update(ctx: &AppContext, ids: Vec<i64>) -> Result<()> {
         let remote_id = to_remote(ctx, id).await?;
         match downloader.refresh(remote_id).await {
             Ok(files) => println!(
-                "RJ{remote_id}: refreshed metadata and {} recovery record(s)",
+                "{}: refreshed metadata and {} recovery record(s)",
+                crate::cli::label(remote_id),
                 files.len()
             ),
-            Err(err) => eprintln!("RJ{remote_id}: {err}"),
+            Err(err) => eprintln!("{}: {err}", crate::cli::label(remote_id)),
         }
     }
     Ok(())
@@ -216,7 +303,7 @@ fn build_options(ctx: &AppContext, args: &DownloadArgs) -> DownloadOptions {
         fetch_cover: args.cover || ctx.config.fetch_cover,
         concurrency: args
             .concurrency
-            .or(Some(ctx.config.api_max_concurrent_requests as usize))
+            .or(Some(ctx.config.download_concurrency as usize))
             .unwrap_or(4)
             .max(1),
         tag_strategy: TagStrategy::parse(&ctx.config.tag_strategy)
@@ -232,7 +319,7 @@ fn build_options(ctx: &AppContext, args: &DownloadArgs) -> DownloadOptions {
 /// Only metadata and file listings are fetched, so this is safe to run on a
 /// large queue: it reports per-work sizes, skip reasons and whether the whole
 /// batch fits the configured storage budget.
-async fn run_estimate(ctx: &AppContext, args: &DownloadArgs, targets: Vec<i64>) -> Result<()> {
+async fn run_estimate(ctx: &AppContext, args: &DownloadArgs, targets: Vec<Target>) -> Result<()> {
     let downloader = Downloader::new(
         ctx.api.clone(),
         ctx.files.clone(),
@@ -249,13 +336,17 @@ async fn run_estimate(ctx: &AppContext, args: &DownloadArgs, targets: Vec<i64>) 
     let mut blocked = 0usize;
     let mut unknown = false;
 
-    for remote_id in targets {
+    crate::service::sync_download::backfill_work_sizes(&ctx.files, &ctx.db).await?;
+
+    for target in targets {
+        let remote_id = target.remote_id;
         match downloader.estimate(remote_id).await {
             Ok(estimate) => {
-                let label = estimate
+                let fallback = estimate
                     .local_id
-                    .map(|id| format!("RJ{id}"))
+                    .map(crate::cli::label)
                     .unwrap_or_else(|| format!("#{remote_id}"));
+                let label = target.describe(&fallback);
                 if let Some(reason) = &estimate.skip_reason {
                     // A work rejected purely by the budget still has a known
                     // size; keep it so the final verdict can show the shortfall
@@ -289,7 +380,7 @@ async fn run_estimate(ctx: &AppContext, args: &DownloadArgs, targets: Vec<i64>) 
                     format_bytes(estimate.bytes)
                 );
             }
-            Err(err) => eprintln!("work {remote_id}: {err}"),
+            Err(err) => eprintln!("{}: {err}", crate::cli::label(remote_id)),
         }
     }
 
@@ -347,7 +438,7 @@ async fn run_estimate(ctx: &AppContext, args: &DownloadArgs, targets: Vec<i64>) 
 }
 
 /// Download a queue of remote ids with live progress, handling Ctrl-C.
-async fn run_queue(ctx: &AppContext, args: &DownloadArgs, targets: Vec<i64>) -> Result<()> {
+async fn run_queue(ctx: &AppContext, args: &DownloadArgs, targets: Vec<Target>) -> Result<()> {
     if targets.is_empty() {
         println!("nothing to download");
         return Ok(());
@@ -366,7 +457,8 @@ async fn run_queue(ctx: &AppContext, args: &DownloadArgs, targets: Vec<i64>) -> 
     );
 
     let mut interrupted = false;
-    for remote_id in targets {
+    for target in targets {
+        let remote_id = target.remote_id;
         let result = tokio::select! {
             result = downloader.download(remote_id) => result,
             _ = tokio::signal::ctrl_c() => {
@@ -375,8 +467,8 @@ async fn run_queue(ctx: &AppContext, args: &DownloadArgs, targets: Vec<i64>) -> 
             }
         };
         match result {
-            Ok(report) => report_line(&report),
-            Err(err) => eprintln!("work {remote_id}: {err}"),
+            Ok(report) => report_line(&report, &target),
+            Err(err) => eprintln!("{}: {err}", crate::cli::label(remote_id)),
         }
     }
     progress.clear();
@@ -386,53 +478,18 @@ async fn run_queue(ctx: &AppContext, args: &DownloadArgs, targets: Vec<i64>) -> 
     Ok(())
 }
 
-/// Turn a keyword list into the filter expression the search endpoint expects.
-fn search_query(keywords: &[String]) -> String {
-    let text = keywords
+/// Turn listing rows into queue entries, keeping a title for each.
+fn collect_targets(works: Vec<serde_json::Value>) -> Vec<Target> {
+    works
         .iter()
-        .map(|word| {
-            let word = word.trim();
-            if let Some(rest) = word.strip_prefix('!') {
-                format!("-{rest}")
-            } else {
-                word.to_string()
-            }
+        .filter_map(|work| {
+            let row = crate::cli::browse::WorkRow::from_value(work)?;
+            Some(Target {
+                remote_id: row.remote_id,
+                label: Some(row.brief()),
+            })
         })
-        .collect::<Vec<_>>()
-        .join(" ");
-    build_search_query(
-        &text,
-        "tag",
-        &[],
-        &[],
-        &[],
-        &[],
-        None,
-        &[],
-        None,
-        &[],
-        None,
-        &[],
-        (None, None),
-        (None, None),
-        (None, None),
-        (None, None),
-    )
-    .unwrap_or(text)
-}
-
-/// Pull the remote ids out of a work page, optionally capped.
-fn collect_targets(page: crate::service::api::WorkPage, limit: Option<usize>) -> Vec<i64> {
-    let mut out = Vec::with_capacity(page.works.len());
-    for work in &page.works {
-        if let Some(id) = work.get("id").and_then(serde_json::Value::as_i64) {
-            out.push(id);
-        }
-    }
-    if let Some(limit) = limit {
-        out.truncate(limit);
-    }
-    out
+        .collect()
 }
 
 /// Accept either a local RJ id or a remote id and return the remote id.
@@ -444,11 +501,12 @@ async fn to_remote(ctx: &AppContext, id: i64) -> Result<i64> {
     Ok(db.local_id_for_remote(id)?.unwrap_or(id))
 }
 
-fn report_line(report: &DownloadReport) {
-    let label = report
+fn report_line(report: &DownloadReport, target: &Target) {
+    let fallback = report
         .local_id
-        .map(|id| format!("RJ{id}"))
+        .map(crate::cli::label)
         .unwrap_or_else(|| format!("#{}", report.remote_id));
+    let label = target.describe(&fallback);
     match (&report.skipped_reason, report.is_ok()) {
         (Some(reason), _) => println!("{label}: skipped ({reason})"),
         (None, true) => println!(

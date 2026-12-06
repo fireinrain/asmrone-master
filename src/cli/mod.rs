@@ -3,6 +3,7 @@
 use clap::{Parser, Subcommand};
 
 pub mod auth;
+pub mod browse;
 pub mod config;
 pub mod context;
 pub mod dl;
@@ -16,6 +17,21 @@ pub mod review;
 pub mod sync;
 pub mod utils;
 pub mod vote;
+
+/// clap value parser accepting `RJ01685011`, `VJ123456`, `BJ123456`, and bare
+/// integers, so work ids can be pasted straight from the asmr.one website.
+pub fn work_id(raw: &str) -> std::result::Result<i64, String> {
+    crate::domain::id::parse_work_id(raw)
+}
+
+/// Display name for a canonical id (`RJ123456`, `VJ123456`, `BJ123456`).
+///
+/// All three families share one integer id space, so formatting with a
+/// hard-coded `RJ` prefix would mislabel every VJ/BJ work. Ids outside the
+/// known ranges (for example bare remote ids) fall back to the raw number.
+pub fn label(id: i64) -> String {
+    crate::domain::id::id_to_source_name(id).unwrap_or_else(|_| id.to_string())
+}
 
 /// The top-level command line surface.
 ///
@@ -35,6 +51,8 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Discover works without downloading: latest, popular, recommendations, search.
+    Browse(browse::BrowseArgs),
     /// Download works by id, search results, latest, popular, or recommendations.
     Dl(dl::DlArgs),
     /// Show a work's details.

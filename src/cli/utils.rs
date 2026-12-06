@@ -14,7 +14,7 @@ pub enum UtilsCommand {
     /// Download and cache a work's cover image next to its files.
     Cover {
         /// Work id to fetch a cover for.
-        #[arg(value_name = "ID")]
+        #[arg(value_name = "ID", value_parser = crate::cli::work_id)]
         id: i64,
     },
     /// Convert a WebVTT subtitle file into LRC.

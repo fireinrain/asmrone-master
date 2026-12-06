@@ -57,6 +57,30 @@ pub enum ConfigCommand {
         #[arg(value_name = "SIZE")]
         size: Option<String>,
     },
+    /// Set the directory that holds one symlink per stored work.
+    ViewDir {
+        /// Directory for symlinks; omit to disable the view directory.
+        #[arg(value_name = "PATH")]
+        path: Option<String>,
+    },
+    /// Choose the tagger used when filling metadata.
+    Tagger {
+        /// `tag` (default) or `tagw`.
+        #[arg(value_name = "NAME")]
+        name: String,
+    },
+    /// Set the tag strategy and the tag allow-list in one step.
+    Tags {
+        /// Strategy such as `common_only` or `all`.
+        #[arg(long, value_name = "STRATEGY")]
+        strategy: Option<String>,
+        /// Replace the tag allow-list; pass an empty string to clear it.
+        #[arg(long, value_name = "LIST")]
+        filter: Option<String>,
+        /// Show the current tag settings without changing anything.
+        #[arg(long)]
+        show: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -101,7 +125,85 @@ pub async fn run(ctx: &AppContext, args: ConfigArgs) -> Result<()> {
             Ok(())
         }
         ConfigCommand::Budget { size } => budget(&file, size.as_deref()),
+        ConfigCommand::ViewDir { path } => view_dir(&file, path.as_deref()),
+        ConfigCommand::Tagger { name } => tagger(&file, &name),
+        ConfigCommand::Tags {
+            strategy,
+            filter,
+            show,
+        } => tags(&file, strategy.as_deref(), filter.as_deref(), show),
     }
+}
+
+fn view_dir(file: &Path, path: Option<&str>) -> Result<()> {
+    let Some(path) = path else {
+        let config = Config::load(file)?;
+        match config.view_path {
+            Some(ref dir) => println!("view directory: {}", dir.display()),
+            None => println!("no view directory configured"),
+        }
+        return Ok(());
+    };
+    if path.trim().is_empty() {
+        update(file, "view_path", toml_edit::value(""))?;
+        println!("view directory disabled");
+        return Ok(());
+    }
+    update(file, "view_path", toml_edit::value(path.trim()))?;
+    println!("view directory set to {}", path.trim());
+    Ok(())
+}
+
+fn tagger(file: &Path, name: &str) -> Result<()> {
+    let trimmed = name.trim();
+    if trimmed != "tag" && trimmed != "tagw" {
+        anyhow::bail!("default_tagger must be `tag` or `tagw`, got `{trimmed}`");
+    }
+    update(file, "default_tagger", toml_edit::value(trimmed))?;
+    println!("default tagger set to {trimmed}");
+    Ok(())
+}
+
+fn tags(file: &Path, strategy: Option<&str>, filter: Option<&str>, show: bool) -> Result<()> {
+    let config = Config::load(file)?;
+    if show || (strategy.is_none() && filter.is_none()) {
+        println!("tag_strategy = {:?}", config.tag_strategy);
+        if config.tag_filter.is_empty() {
+            println!("tag_filter   = []");
+        } else {
+            println!("tag_filter   = {:?}", config.tag_filter);
+        }
+        return Ok(());
+    }
+    if let Some(strategy) = strategy {
+        let trimmed = strategy.trim();
+        if crate::storage::db::TagStrategy::parse(trimmed).is_none() {
+            anyhow::bail!(
+                "unknown tag strategy `{trimmed}`; use common_only, accept_all, or except_rejected"
+            );
+        }
+        update(file, "tag_strategy", toml_edit::value(trimmed))?;
+        println!("tag_strategy set to {trimmed}");
+    }
+    if let Some(filter) = filter {
+        let items = filter
+            .split(',')
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .map(|item| toml_edit::Value::from(item.to_string()))
+            .collect::<Vec<_>>();
+        let mut array = toml_edit::Array::new();
+        for item in items {
+            array.push(item);
+        }
+        update(
+            file,
+            "tag_filter",
+            toml_edit::Item::Value(toml_edit::Value::Array(array)),
+        )?;
+        println!("tag_filter updated");
+    }
+    Ok(())
 }
 
 fn budget(file: &Path, size: Option<&str>) -> Result<()> {

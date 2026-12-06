@@ -9,8 +9,8 @@ use crate::storage::files::Location;
 /// `asmrone open` — open a stored work's directory in the file manager.
 #[derive(Debug, Args)]
 pub struct OpenArgs {
-    /// Work id to open; accepts both RJ ids and remote ids.
-    #[arg(value_name = "ID")]
+    /// Work id to open; accepts RJ/VJ/BJ codes and remote ids.
+    #[arg(value_name = "ID", value_parser = crate::cli::work_id)]
     pub id: i64,
     /// Prefer the download copy when a work exists in both directories.
     #[arg(long)]
@@ -25,7 +25,10 @@ pub async fn run(ctx: &AppContext, args: OpenArgs) -> Result<()> {
         Location::Storage
     };
     let Some(location) = ctx.files.locate(local_id, prefer)? else {
-        anyhow::bail!("RJ{local_id} is not present in download or storage");
+        anyhow::bail!(
+            "{} is not present in download or storage",
+            crate::cli::label(local_id)
+        );
     };
     let path = ctx.files.work_path(local_id, location)?;
     open_path(&path)?;

@@ -8,8 +8,8 @@ use crate::storage::db::StoredWork;
 
 #[derive(Debug, Args)]
 pub struct InfoArgs {
-    /// Work id to inspect; accepts both RJ ids and remote ids.
-    #[arg(value_name = "ID")]
+    /// Work id to inspect; accepts RJ/VJ/BJ codes and remote ids.
+    #[arg(value_name = "ID", value_parser = crate::cli::work_id)]
     pub id: i64,
 
     /// Show the raw JSON payload instead of a formatted summary.
@@ -19,14 +19,18 @@ pub struct InfoArgs {
     /// Read from the local database only, without any network request.
     #[arg(long)]
     pub local: bool,
+
+    /// Save the fetched metadata into the local database without downloading.
+    #[arg(long)]
+    pub save: bool,
 }
 
 pub async fn run(ctx: &AppContext, args: InfoArgs) -> Result<()> {
     if args.local {
         let db = ctx.db.lock().await;
-        let work = db
-            .find_work(args.id)?
-            .with_context(|| format!("work {} is not stored locally", args.id))?;
+        let work = db.find_work(args.id)?.with_context(|| {
+            format!("work {} is not stored locally", crate::cli::label(args.id))
+        })?;
         print_stored(&work);
         return Ok(());
     }
@@ -37,18 +41,38 @@ pub async fn run(ctx: &AppContext, args: InfoArgs) -> Result<()> {
             .and_then(|work| work.remote_id)
             .unwrap_or(args.id)
     };
-    let info = ctx.api.work(remote).await?;
+    let info = ctx.api.work(remote).await.with_context(|| {
+        format!(
+            "{} could not be fetched from asmr.one",
+            crate::cli::label(args.id)
+        )
+    })?;
     if args.json {
         println!("{}", serde_json::to_string_pretty(&info)?);
     } else {
         print_remote(&info);
+    }
+    if args.save {
+        let strategy = crate::storage::db::TagStrategy::parse(&ctx.config.tag_strategy)
+            .unwrap_or(crate::storage::db::TagStrategy::CommonOnly);
+        let filter = ctx.config.tag_filter.iter().cloned().collect();
+        let outcome = {
+            let mut db = ctx.db.lock().await;
+            db.upsert_work(&info, strategy, &filter)?
+        };
+        let local_id = crate::domain::id::source_to_id(&info.source_id).unwrap_or(remote);
+        println!(
+            "{}: metadata saved locally ({} tag(s) dropped by the strategy)",
+            crate::cli::label(local_id),
+            outcome.dropped_tags.len()
+        );
     }
     Ok(())
 }
 
 fn print_remote(info: &WorkInfo) {
     let local = source_to_id(&info.source_id)
-        .map(|id| format!("RJ{id}"))
+        .map(crate::cli::label)
         .unwrap_or_else(|| info.source_id.clone());
     println!("{local}  {}", title_of(info));
     println!("  circle: {}", circle_of(info));
@@ -73,7 +97,7 @@ fn print_remote(info: &WorkInfo) {
 }
 
 fn print_stored(work: &StoredWork) {
-    println!("RJ{}  {}", work.id, work.title);
+    println!("{}  {}", crate::cli::label(work.id), work.title);
     println!("  circle: {}", work.circle_name);
     println!("  rating: {}", work.star);
     if !work.comment.is_empty() {

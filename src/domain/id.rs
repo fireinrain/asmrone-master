@@ -56,6 +56,20 @@ pub fn is_remote_source_id(id: i64) -> bool {
     id < REMOTE_ID_LIMIT
 }
 
+/// Parse a work id as typed on the command line.
+///
+/// Accepts the forms users copy from the asmr.one website — `RJ01685011`,
+/// `VJ123456`, `BJ123456` — as well as bare integers and leading zeros.
+/// Intended as a clap `value_parser`, so the error is a plain message.
+pub fn parse_work_id(raw: &str) -> std::result::Result<i64, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("work id cannot be empty".into());
+    }
+    source_to_id(trimmed)
+        .ok_or_else(|| format!("invalid work id `{raw}`; expected an RJ/VJ/BJ code or a number"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

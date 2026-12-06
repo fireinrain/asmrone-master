@@ -160,19 +160,35 @@ impl SyncService {
     /// Reviews are only written for works already present locally, so a pull
     /// never creates metadata the user has not seen.
     pub async fn apply_reviews(&self, reviews: &[CloudReview]) -> Result<usize> {
+        self.apply_reviews_with(reviews, &ReviewField::ALL).await
+    }
+
+    /// Apply cloud reviews, writing only the selected fields.
+    ///
+    /// `fields` comes from the `[sync]` config block, so a user who only wants
+    /// ratings mirrored does not have their local notes overwritten.
+    pub async fn apply_reviews_with(
+        &self,
+        reviews: &[CloudReview],
+        fields: &[ReviewField],
+    ) -> Result<usize> {
         let mut db = self.db.lock().await;
         let mut applied = 0usize;
         for review in reviews {
             if db.get_work(review.local_id)?.is_none() {
                 continue;
             }
-            db.set_review(
-                review.local_id,
-                Some(review.star),
-                Some(&review.comment),
-                Some(review.progress),
-                false,
-            )?;
+            let star = fields.contains(&ReviewField::Star).then_some(review.star);
+            let comment = fields
+                .contains(&ReviewField::Comment)
+                .then(|| review.comment.clone());
+            let progress = fields
+                .contains(&ReviewField::Progress)
+                .then_some(review.progress);
+            if star.is_none() && comment.is_none() && progress.is_none() {
+                continue;
+            }
+            db.set_review(review.local_id, star, comment.as_deref(), progress, false)?;
             applied += 1;
         }
         Ok(applied)
@@ -194,6 +210,13 @@ pub enum ReviewField {
 }
 
 impl ReviewField {
+    /// Every review field, used when no `[sync]` selection is configured.
+    pub const ALL: [ReviewField; 3] = [
+        ReviewField::Star,
+        ReviewField::Comment,
+        ReviewField::Progress,
+    ];
+
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "star" | "rating" => Some(ReviewField::Star),
