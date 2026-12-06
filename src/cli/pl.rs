@@ -28,8 +28,8 @@ pub enum PlCommand {
         /// Playlist description.
         #[arg(long, default_value = "")]
         description: String,
-        /// Privacy: 0 public, 1 private, 2 unlisted.
-        #[arg(long, default_value_t = 0)]
+        /// Privacy: 0 private, 1 unlisted, 2 public.
+        #[arg(long, default_value_t = 0, value_parser = privacy_parser())]
         privacy: i64,
         /// Also create the playlist on the cloud.
         #[arg(long)]
@@ -158,6 +158,27 @@ async fn list(ctx: &AppContext, cloud_only: bool, local_only: bool) -> Result<()
         }
     }
     Ok(())
+}
+
+/// Value parser for `--privacy`, listing the three stored visibility levels.
+fn privacy_parser() -> clap::builder::ValueParser {
+    crate::cli::choices(
+        [
+            clap::builder::PossibleValue::new("0").help("private"),
+            clap::builder::PossibleValue::new("1").help("unlisted"),
+            clap::builder::PossibleValue::new("2").help("public"),
+        ],
+        |raw: &str| {
+            let value = raw.trim();
+            crate::domain::models::Privacy::from_i64(
+                value
+                    .parse::<i64>()
+                    .map_err(|_| format!("privacy must be 0, 1 or 2, got `{value}`"))?,
+            )
+            .map(|privacy| privacy as i64)
+            .ok_or_else(|| format!("privacy must be 0, 1 or 2, got `{value}`"))
+        },
+    )
 }
 
 async fn create(

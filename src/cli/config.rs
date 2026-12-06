@@ -66,13 +66,13 @@ pub enum ConfigCommand {
     /// Choose the tagger used when filling metadata.
     Tagger {
         /// `tag` (default) or `tagw`.
-        #[arg(value_name = "NAME")]
+        #[arg(value_name = "NAME", value_parser = tagger_parser())]
         name: String,
     },
     /// Set the tag strategy and the tag allow-list in one step.
     Tags {
-        /// Strategy such as `common_only` or `all`.
-        #[arg(long, value_name = "STRATEGY")]
+        /// Strategy such as `common_only` or `accept_all`.
+        #[arg(long, value_name = "STRATEGY", value_parser = strategy_parser())]
         strategy: Option<String>,
         /// Replace the tag allow-list; pass an empty string to clear it.
         #[arg(long, value_name = "LIST")]
@@ -152,6 +152,37 @@ fn view_dir(file: &Path, path: Option<&str>) -> Result<()> {
     update(file, "view_path", toml_edit::value(path.trim()))?;
     println!("view directory set to {}", path.trim());
     Ok(())
+}
+
+/// Value parser for the tagger name, listing both supported taggers.
+fn tagger_parser() -> clap::builder::ValueParser {
+    crate::cli::choices(
+        [
+            clap::builder::PossibleValue::new("tag").help("tag every name as-is"),
+            clap::builder::PossibleValue::new("tagw").help("tagger with word splitting"),
+        ],
+        |raw: &str| {
+            let trimmed = raw.trim();
+            if trimmed == "tag" || trimmed == "tagw" {
+                Ok(trimmed.to_string())
+            } else {
+                Err(format!(
+                    "default_tagger must be `tag` or `tagw`, got `{trimmed}`"
+                ))
+            }
+        },
+    )
+}
+
+/// Value parser for `--strategy`.
+///
+/// The short aliases (`common`, `all`, `rejected`) stay accepted but are not
+/// advertised, keeping the completion list to the canonical names.
+fn strategy_parser() -> clap::builder::ValueParser {
+    let candidates = crate::storage::db::TagStrategy::ALL
+        .into_iter()
+        .map(|strategy| clap::builder::PossibleValue::new(strategy.as_str()));
+    clap::builder::ValueParser::new(crate::cli::SuggestingParser::new(candidates))
 }
 
 fn tagger(file: &Path, name: &str) -> Result<()> {

@@ -30,8 +30,8 @@ pub enum BrowseCommand {
         /// Only list works that ship subtitles.
         #[arg(long)]
         subtitle: bool,
-        /// Sort key: create_date, rating, release, dl_count, price, random.
-        #[arg(long, value_name = "KEY", default_value = "create_date", value_parser = parse_order)]
+        /// Sort key; see the candidate list for every accepted value.
+        #[arg(long, value_name = "KEY", default_value = "create_date", value_parser = order_parser())]
         sort: Order,
         /// Sort ascending instead of descending.
         #[arg(long)]
@@ -56,8 +56,8 @@ pub enum BrowseCommand {
         filters: SearchFilters,
         #[command(flatten)]
         list: ListArgs,
-        /// Sort key: create_date, rating, release, dl_count, price, random.
-        #[arg(long, value_name = "KEY", default_value = "create_date", value_parser = parse_order)]
+        /// Sort key; see the candidate list for every accepted value.
+        #[arg(long, value_name = "KEY", default_value = "create_date", value_parser = order_parser())]
         sort: Order,
         /// Sort ascending instead of descending.
         #[arg(long)]
@@ -104,16 +104,16 @@ pub struct SearchFilters {
     #[arg(long = "no-circle", value_name = "NAME")]
     pub no_circles: Vec<String>,
     /// Require an age rating such as `all` or `r18`.
-    #[arg(long, value_name = "AGE")]
+    #[arg(long, value_name = "AGE", value_parser = age_parser())]
     pub age: Option<String>,
     /// Exclude an age rating; repeatable.
-    #[arg(long = "no-age", value_name = "AGE")]
+    #[arg(long = "no-age", value_name = "AGE", value_parser = age_parser())]
     pub no_ages: Vec<String>,
     /// Require a language such as `JPN` or `CHI`.
-    #[arg(long, value_name = "LANG")]
+    #[arg(long, value_name = "LANG", value_parser = lang_parser())]
     pub lang: Option<String>,
     /// Exclude a language; repeatable.
-    #[arg(long = "no-lang", value_name = "LANG")]
+    #[arg(long = "no-lang", value_name = "LANG", value_parser = lang_parser())]
     pub no_langs: Vec<String>,
     /// Minimum rating.
     #[arg(long = "min-rate", value_name = "RATE")]
@@ -190,9 +190,45 @@ fn parse_order(raw: &str) -> std::result::Result<Order, String> {
     })
 }
 
-/// Re-exported for `dl`'s own `--sort` flag.
-pub fn parse_order_public(raw: &str) -> std::result::Result<Order, String> {
-    parse_order(raw)
+/// Value parser for `--sort`, carrying every sort key so completion can list
+/// them instead of falling back to file paths.
+pub fn order_parser() -> clap::builder::ValueParser {
+    let candidates = Order::ALL.into_iter().map(|order| {
+        clap::builder::PossibleValue::new(order.as_str()).help(match order {
+            Order::CreateDate => "newest first",
+            Order::Rating => "average rating",
+            Order::Release => "release date",
+            Order::DlCount => "download count",
+            Order::Price => "price",
+            Order::RateAverage => "average rating (2 decimals)",
+            Order::ReviewCount => "review count",
+            Order::Id => "work id",
+            Order::Nsfw => "nsfw flag",
+            Order::Random => "shuffle",
+        })
+    });
+    crate::cli::choices(candidates, parse_order)
+}
+
+/// Value parser for `--age`/`--no-age`.
+///
+/// The known ratings are suggested but other values still pass through, because
+/// asmr.one owns that vocabulary and may add entries without a client update.
+fn age_parser() -> clap::builder::ValueParser {
+    clap::builder::ValueParser::new(crate::cli::SuggestingParser::new([
+        clap::builder::PossibleValue::new("all").help("non-adult works"),
+        clap::builder::PossibleValue::new("r18").help("adult works"),
+    ]))
+}
+
+/// Value parser for `--lang`/`--no-lang`.
+fn lang_parser() -> clap::builder::ValueParser {
+    clap::builder::ValueParser::new(crate::cli::SuggestingParser::new([
+        clap::builder::PossibleValue::new("JPN").help("Japanese"),
+        clap::builder::PossibleValue::new("CHI").help("Chinese"),
+        clap::builder::PossibleValue::new("ENG").help("English"),
+        clap::builder::PossibleValue::new("KOR").help("Korean"),
+    ]))
 }
 
 /// One printable row describing a work returned by a listing endpoint.

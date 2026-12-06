@@ -19,6 +19,7 @@
 
 - [特性](#特性)
 - [安装与构建](#安装与构建)
+  - [Shell 补全](#shell-补全)
 - [快速开始](#快速开始)
 - [目录结构](#目录结构)
 - [配置](#配置)
@@ -77,6 +78,46 @@ cargo install --path .
 ```
 
 `rusqlite` 使用 `bundled` 特性，SQLite 随二进制静态编译，无需系统库。
+
+### Shell 补全
+
+`completion` 子命令在运行时由 clap 定义生成脚本，无需配置文件或登录即可使用：
+
+```bash
+# zsh
+asmrone completion zsh > "${fpath[1]}/_asmrone"
+
+# bash
+asmrone completion bash > /etc/bash_completion.d/asmrone
+
+# fish
+asmrone completion fish > ~/.config/fish/completions/asmrone.fish
+
+# PowerShell
+asmrone completion powershell | Out-String | Invoke-Expression
+```
+
+补全脚本包含全部子命令、选项，以及枚举型参数的候选值。bash 与 zsh 可直接 Tab 出完整取值：
+
+| 参数 | 候选值 |
+|---|---|
+| `--sort` | `create_date`、`rating`、`release`、`dl_count`、`price`、`rate_average_2dp`、`review_count`、`id`、`nsfw`、`random` |
+| `--progress` | `marked`、`listening`、`listened`、`replay`、`postponed`、`none` |
+| `config tags --strategy` | `common_only`、`accept_all`、`except_rejected` |
+| `config tagger` | `tag`、`tagw` |
+| `pl create --privacy` | `0`（private）、`1`（unlisted）、`2`（public） |
+| `--age` / `--no-age` | `all`、`r18` |
+| `--lang` / `--no-lang` | `JPN`、`CHI`、`ENG`、`KOR` |
+| `completion` | `bash`、`zsh`、`fish`、`powershell`、`elvish` |
+
+`--age`/`--lang` 只做提示、不做校验：服务端随时可能新增取值，写死候选会让合法输入被拒。
+`config tags --strategy` 仍接受 `common`、`all`、`rejected` 三个旧短名，但它们不出现在补全列表中。
+
+fish 与 PowerShell 由 clap_complete 生成时，位置参数（如 `config tagger` 的 `NAME`、`completion` 的 `SHELL`）以及 PowerShell 的取值候选不带提示，这是生成器本身的限制；对应取值在 bash / zsh 下都能 Tab 出来。
+
+fish 还有一条更隐蔽的限制：它只处理两层子命令路径，**三级子命令的选项不会出现在 fish 脚本里**。当前项目里三级命令共 5 个（`config proxy set`、`config proxy clear`、`config proxy show`、`library view refresh`、`library view remove`），它们都没有长选项，所以实际无损失。但若将来给其中任何一个加选项，fish 用户会静默失去补全，而 bash / zsh / PowerShell 用户不受影响。
+
+`cli::tests::every_command_and_option_reaches_the_script` 会在四种 shell 上逐条核对命令名与选项，上述情况一旦发生即测试失败。
 
 ---
 
@@ -276,7 +317,7 @@ asmrone config tags --strategy accept_all --filter noisy,quiet
 |---|---|
 | `--page <N>` / `--page-size <N>` | 起始页与每页数量（默认 1 / 20） |
 | `--limit <N>` | 目标条数，跨页拉取直到满足 |
-| `--sort <KEY>` | 排序键：`create_date`、`rating`、`release`、`dl_count`、`price`、`random` |
+| `--sort <KEY>` | 排序键：`create_date`、`rating`、`release`、`dl_count`、`price`、`rate_average_2dp`、`review_count`、`id`、`nsfw`、`random` |
 | `--asc` | 升序（默认降序） |
 
 结构化筛选（仅 `search` 支持，全部可重复）：
@@ -387,7 +428,7 @@ asmrone library hold RJ01685011 --clear
 | `asmrone doctor [--offline]` | 环境、配置、数据库、代理、连通性诊断 |
 | `asmrone completion <SHELL>` | 生成 bash/zsh/fish/powershell 补全（无需配置即可运行） |
 
-`review --progress` 接受：`listening`、`listened`、`re-listen`、`postponed`、`none`。
+`review --progress` 接受：`marked`、`listening`、`listened`、`replay`、`postponed`、`none`。
 
 标签相关命令既接受数字 id，也接受标签名，名称存在歧义时会列出候选让你挑选：
 
@@ -608,11 +649,12 @@ cargo fmt -- --check
 
 ### 测试
 
-131 个单元测试，覆盖领域规则、解析器、状态转换与数据库迁移：
+138 个单元测试，覆盖领域规则、解析器、状态转换、数据库迁移、补全候选值与补全脚本覆盖度：
 
 ```bash
 cargo test                    # 全部
 cargo test storage::db::      # 单个模块
+cargo test cli::tests         # 补全候选值与参数校验
 ```
 
 测试全部离线运行，不依赖真实网络或外部服务。

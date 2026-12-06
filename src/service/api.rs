@@ -26,6 +26,20 @@ pub enum Order {
 }
 
 impl Order {
+    /// Every sort key, in the order shell completion should list them.
+    pub const ALL: [Order; 10] = [
+        Order::CreateDate,
+        Order::Rating,
+        Order::Release,
+        Order::DlCount,
+        Order::Price,
+        Order::RateAverage,
+        Order::ReviewCount,
+        Order::Id,
+        Order::Nsfw,
+        Order::Random,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Order::CreateDate => "create_date",

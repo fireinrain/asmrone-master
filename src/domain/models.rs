@@ -14,6 +14,15 @@ pub enum Progress {
 }
 
 impl Progress {
+    /// Every stored progress value, in the order shell completion should list them.
+    pub const ALL: [Progress; 5] = [
+        Progress::Marked,
+        Progress::Listening,
+        Progress::Listened,
+        Progress::Replay,
+        Progress::Postponed,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Progress::Marked => "marked",

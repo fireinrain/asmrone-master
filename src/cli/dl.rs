@@ -49,8 +49,8 @@ pub enum DlCommand {
         /// Only download the first N matches, following pages as needed.
         #[arg(long, value_name = "N")]
         limit: Option<usize>,
-        /// Sort key: create_date, rating, release, dl_count, price, random.
-        #[arg(long, value_name = "KEY", default_value = "create_date", value_parser = crate::cli::browse::parse_order_public)]
+        /// Sort key; see the candidate list for every accepted value.
+        #[arg(long, value_name = "KEY", default_value = "create_date", value_parser = crate::cli::browse::order_parser())]
         sort: Order,
         /// Sort ascending instead of descending.
         #[arg(long)]
@@ -72,8 +72,8 @@ pub enum DlCommand {
         /// Only pick works that ship subtitles.
         #[arg(long)]
         subtitle: bool,
-        /// Sort key: create_date, rating, release, dl_count, price, random.
-        #[arg(long, value_name = "KEY", default_value = "create_date", value_parser = crate::cli::browse::parse_order_public)]
+        /// Sort key; see the candidate list for every accepted value.
+        #[arg(long, value_name = "KEY", default_value = "create_date", value_parser = crate::cli::browse::order_parser())]
         sort: Order,
         /// Sort ascending instead of descending.
         #[arg(long)]

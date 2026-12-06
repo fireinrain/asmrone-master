@@ -104,6 +104,21 @@ pub enum TagStrategy {
 }
 
 impl TagStrategy {
+    /// Every strategy name, in the order shell completion should list them.
+    pub const ALL: [TagStrategy; 3] = [
+        TagStrategy::CommonOnly,
+        TagStrategy::AcceptAll,
+        TagStrategy::ExceptRejected,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TagStrategy::CommonOnly => "common_only",
+            TagStrategy::AcceptAll => "accept_all",
+            TagStrategy::ExceptRejected => "except_rejected",
+        }
+    }
+
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim() {
             "common_only" | "common" => Some(TagStrategy::CommonOnly),

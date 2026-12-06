@@ -20,8 +20,8 @@ pub struct ReviewArgs {
     #[arg(long, value_name = "TEXT")]
     pub comment: Option<String>,
 
-    /// Listening status: listening, listened, re-listen, postponed, or none.
-    #[arg(long, value_name = "STATUS")]
+    /// Listening status: marked, listening, listened, replay, postponed, or none.
+    #[arg(long, value_name = "STATUS", value_parser = progress_parser())]
     pub progress: Option<String>,
 
     /// Also push the change to the cloud after saving locally.
@@ -126,6 +126,26 @@ fn parse_progress(raw: &str) -> Result<Option<Progress>> {
     Progress::parse(trimmed)
         .map(Some)
         .with_context(|| format!("unknown listening status `{trimmed}`"))
+}
+
+/// Value parser for `--progress`, suggesting every status plus `none`.
+fn progress_parser() -> clap::builder::ValueParser {
+    let candidates = Progress::ALL
+        .into_iter()
+        .map(|progress| {
+            let help = match progress {
+                Progress::Marked => "marked for later",
+                Progress::Listening => "currently listening",
+                Progress::Listened => "finished listening",
+                Progress::Replay => "worth replaying",
+                Progress::Postponed => "postponed",
+            };
+            clap::builder::PossibleValue::new(progress.as_str()).help(help)
+        })
+        .chain(std::iter::once(
+            clap::builder::PossibleValue::new("none").help("clear the stored status"),
+        ));
+    clap::builder::ValueParser::new(crate::cli::SuggestingParser::new(candidates))
 }
 
 /// Build review changes directly from CLI values, used by tests.
