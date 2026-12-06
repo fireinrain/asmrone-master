@@ -4,6 +4,11 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 description = "A Rust CLI/TUI client for asmr.one"
+repository = "https://github.com/fireinrain/asmrone-master"
+readme = "README.md"
+keywords = ["asmr", "cli", "tui", "download", "media"]
+categories = ["command-line-utilities"]
+exclude = ["/.github", "/AGENTS.md", "/checklist.txt", "/.idea"]
 
 [[bin]]
 name = "asmrone"
